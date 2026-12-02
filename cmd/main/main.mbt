@@ -28,6 +28,8 @@ fn usage() -> Unit {
   )
   println("  moonfs streams <image> <path>       list named data streams (ADS)")
   println("  moonfs export <image> <path> <out>  extract a file to disk")
+  println("")
+  println("  --volume <n> reads volume #n as printed by `info` (default 0)")
 }
 
 ///|
@@ -116,17 +118,147 @@ fn pad_right(text : String, width : Int32) -> String {
 }
 
 ///|
-/// 拿镜像里的第一个卷；拿不到就打印原因并退出。
+/// 低 12 位按八进制打印，固定四位：`0644` / `4755`。
+fn octal4(value : Int32) -> String {
+  let v = value & 0xFFF
+  let mut out = ""
+  for shift in [9, 6, 3, 0] {
+    out = out + ((v >> shift) & 7).to_string()
+  }
+  out
+}
+
+///|
+/// `ls -l` 那种十字符号串。`setuid` / `setgid` / `sticky` 覆盖了执行位，
+/// 单独标出来——`4755` 打印成 `-rwsr-xr-x` 才和 `chmod` 对得上。
+fn mode_text(mode : Int32) -> String {
+  let kind = match mode & 0xF000 {
+    0x4000 => "d"
+    0xA000 => "l"
+    0x8000 => "-"
+    0x1000 => "p"
+    0x2000 => "c"
+    0x6000 => "b"
+    0xC000 => "s"
+    _ => "?"
+  }
+  let mut out = kind
+  out = out + bit_text(mode, 0x100, "r")
+  out = out + bit_text(mode, 0x80, "w")
+  out = out + special_text(mode, 0x40, 0x800, "s", "S", "x")
+  out = out + bit_text(mode, 0x20, "r")
+  out = out + bit_text(mode, 0x10, "w")
+  out = out + special_text(mode, 0x8, 0x400, "s", "S", "x")
+  out = out + bit_text(mode, 0x4, "r")
+  out = out + bit_text(mode, 0x2, "w")
+  out = out + special_text(mode, 0x1, 0x200, "t", "T", "x")
+  out
+}
+
+///|
+fn bit_text(mode : Int32, bit : Int32, ch : String) -> String {
+  if (mode & bit) != 0 {
+    ch
+  } else {
+    "-"
+  }
+}
+
+///|
+/// 执行位被 `setuid` / `setgid` / `sticky` 占用时的写法：有执行位是小写
+/// 字母，没有执行位是大写字母。
+fn special_text(
+  mode : Int32,
+  exec_bit : Int32,
+  special_bit : Int32,
+  lower : String,
+  upper : String,
+  exec_letter : String,
+) -> String {
+  let has_special = (mode & special_bit) != 0
+  let has_exec = (mode & exec_bit) != 0
+  if has_special {
+    if has_exec {
+      lower
+    } else {
+      upper
+    }
+  } else if has_exec {
+    exec_letter
+  } else {
+    "-"
+  }
+}
+
+///|
+/// 按 `info` 打印的 `#` 号取一个卷。
 ///
-/// 返回 `Option` 而不是直接退出，是为了让 `match` 显式处理"没有卷"这一支，
-/// 而不是靠调用方记得检查返回码。
-fn first_volume(img : @block.Image) -> @vfs.Volume? {
+/// 这里的序号跟 `info` 的 `#` 列是同一个：跟着分区表走，裸卷记 0。不用
+/// `detect` 返回数组的下标——一个分区不可识别时两者会错开，用户看到的
+/// 是 `#2`，按数组下标却取到第 3 个卷，读出的内容跟看到的对不上。
+fn select_volume(img : @block.Image, wanted : Int32) -> @vfs.Volume? {
   let found = @vfs.detect(img)
   if found.is_empty() {
     fail("no NTFS or ext4 volume found in this image")
     return None
   }
-  Some(found[0])
+  let parts = @partition.read(img) catch { _ => [] }
+  for vol in found {
+    if volume_index(vol, parts) == wanted {
+      return Some(vol)
+    }
+  }
+  fail(
+    "no volume #" +
+    wanted.to_string() +
+    " (image has " +
+    found.length().to_string() +
+    " readable)",
+  )
+  None
+}
+
+///|
+/// 从参数里摘出 `--volume N`，返回剩下的参数与序号。
+///
+/// 做成前置扫描而不是每个子命令各解一遍：位置参数的数量本来就固定
+/// （路径、子路径、输出文件），flag 夹在中间也不会被当成路径。
+fn take_volume_flag(args : Array[String]) -> (Array[String], Int32) {
+  let rest : Array[String] = []
+  let mut wanted = 0
+  let mut i = 0
+  while i < args.length() {
+    if args[i] == "--volume" {
+      if i + 1 < args.length() {
+        match parse_index(args[i + 1]) {
+          Some(n) => wanted = n
+          None => fail("--volume expects a number, got " + args[i + 1])
+        }
+        i = i + 2
+        continue
+      } else {
+        fail("--volume expects a number")
+      }
+    }
+    rest.push(args[i])
+    i = i + 1
+  }
+  (rest, wanted)
+}
+
+///|
+fn parse_index(text : String) -> Int32? {
+  if text.length() == 0 {
+    return None
+  }
+  let mut value = 0
+  for c in text {
+    if c < '0' || c > '9' {
+      return None
+    }
+    value = value * 10 + (c.to_int() - 48)
+  }
+  Some(value)
 }
 
 ///|
@@ -206,11 +338,11 @@ fn cmd_info(path : String) -> Unit {
 }
 
 ///|
-fn cmd_ls(image_path : String, sub_path : String) -> Unit {
+fn cmd_ls(image_path : String, sub_path : String, wanted : Int32) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
-      match first_volume(img) {
+      match select_volume(img, wanted) {
         None => ()
         Some(vol) => {
           let entries = vol.list(sub_path) catch {
@@ -276,11 +408,11 @@ fn flags_text(entry : @vfs.Entry) -> String {
 }
 
 ///|
-fn cmd_stat(image_path : String, sub_path : String) -> Unit {
+fn cmd_stat(image_path : String, sub_path : String, wanted : Int32) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
-      match first_volume(img) {
+      match select_volume(img, wanted) {
         None => ()
         Some(vol) => {
           let entry = vol.stat(sub_path) catch {
@@ -292,6 +424,17 @@ fn cmd_stat(image_path : String, sub_path : String) -> Unit {
           println("path:       " + sub_path)
           println("name:       " + entry.name)
           println("type:       " + entry_type(entry))
+          // NTFS 没有 POSIX 权限位，`mode` 为 0；这时不打印一行 0000 让人
+          // 以为权限真就是 0000。ext4 一侧才是真的 i_mode。
+          if entry.mode != 0 {
+            println(
+              "mode:       " +
+              octal4(entry.mode) +
+              " (" +
+              mode_text(entry.mode) +
+              ")",
+            )
+          }
           println("size:       " + entry.size.to_string() + " B")
           println("allocated:  " + entry.allocated.to_string() + " B")
           println("reference:  " + entry.reference)
@@ -302,11 +445,11 @@ fn cmd_stat(image_path : String, sub_path : String) -> Unit {
 }
 
 ///|
-fn cmd_cat(image_path : String, sub_path : String) -> Unit {
+fn cmd_cat(image_path : String, sub_path : String, wanted : Int32) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
-      match first_volume(img) {
+      match select_volume(img, wanted) {
         None => ()
         Some(vol) => {
           // `path:stream` 表示读命名数据流；冒号后没有内容就是默认流
@@ -338,11 +481,11 @@ fn cmd_cat(image_path : String, sub_path : String) -> Unit {
 }
 
 ///|
-fn cmd_streams(image_path : String, sub_path : String) -> Unit {
+fn cmd_streams(image_path : String, sub_path : String, wanted : Int32) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
-      match first_volume(img) {
+      match select_volume(img, wanted) {
         None => ()
         Some(vol) => {
           let streams = vol.streams(sub_path) catch {
@@ -382,11 +525,12 @@ fn cmd_export(
   image_path : String,
   sub_path : String,
   out_path : String,
+  wanted : Int32,
 ) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
-      match first_volume(img) {
+      match select_volume(img, wanted) {
         None => ()
         Some(vol) => {
           let data = vol.read(sub_path) catch {
@@ -422,7 +566,7 @@ fn main {
   // 不同后端对 argv 的处理不一样：js 下 `process.argv` 会把解释器与脚本
   // 路径都带进来，wasm-gc 下只有程序名。所以要找子命令本身，而不是假定
   // 它固定在 args[1]——否则同一份源码在 js 上第一条命令就报 unknown。
-  let args = @env.args()
+  let (args, wanted) = take_volume_flag(@env.args())
   let mut start = 0
   let mut found = false
   while start < args.length() {
@@ -443,27 +587,27 @@ fn main {
     "partitions" => cmd_partitions(path)
     "ls" => {
       let sub = if args.length() > start + 2 { args[start + 2] } else { "/" }
-      cmd_ls(path, sub)
+      cmd_ls(path, sub, wanted)
     }
     "stat" =>
       if args.length() > start + 2 {
-        cmd_stat(path, args[start + 2])
+        cmd_stat(path, args[start + 2], wanted)
       } else {
         usage()
       }
     "streams" => {
       let sub = if args.length() > start + 2 { args[start + 2] } else { "/" }
-      cmd_streams(path, sub)
+      cmd_streams(path, sub, wanted)
     }
     "cat" =>
       if args.length() > start + 2 {
-        cmd_cat(path, args[start + 2])
+        cmd_cat(path, args[start + 2], wanted)
       } else {
         usage()
       }
     "export" =>
       if args.length() > start + 3 {
-        cmd_export(path, args[start + 2], args[start + 3])
+        cmd_export(path, args[start + 2], args[start + 3], wanted)
       } else {
         usage()
       }

@@ -69,9 +69,11 @@ CLI、`examples/walk` 与浏览器 demo 都只调 `@vfs`，因此 ext4 与 NTFS 
 
 - **新增 `src/vfs`**：卷探测（裸卷优先、分区表回退）+ 统一的目录项 / 内容 / 命名流接口。`Fs` 是整个仓库里唯一需要按格式分支的地方。
 - **CLI 全量走统一层**：`info` / `partitions` / `ls` / `stat` / `cat` / `streams` / `export` 对 ext4 与 NTFS 一视同仁。
-- **新增 `stat` 子命令**：大小、实际占用、类型、底层标识（`record N` / `inode N`）、压缩 / 稀疏 / 加密 / 链接标记一次给全。
+- **新增 `stat` 子命令**：大小、实际占用、类型、底层标识（`record N` / `inode N`）、压缩 / 稀疏 / 加密 / 链接标记一次给全；ext4 一侧额外给出 `i_mode` 的八进制与 `-rw-r--r--` 形式，NTFS 没有这个概念就不打印该行。
 - **`examples/walk` 不再只认 NTFS**：同一份示例走完 ext4 的整棵树，符号链接打印目标而不跟随。
-- **CI 覆盖两种文件系统**：ext4 的 `info` / `ls` 在 wasm-gc 与 js 下逐行 `diff`，`export` 出来的字节与生成器写入的图案逐字节比对，htree 目录 400 个条目全数。
+- **一块镜像里选卷**：`--volume <n>` 按 `info` 打印的 `#` 号取卷，默认 0。之前 `detect` 返回的是数组，但所有消费者都只取 `[0]`——多卷那条循环等于没被跑过。
+- **新增 GPT 混合镜像 fixture**：`testdata/mixed-gpt.img`（16.4 MiB，压缩后 27 KiB），一个 NTFS 分区 + 一个 ext4 分区，由 `tools/make_mixed_image.py` 拼接两块现成镜像生成，不需要 `mke2fs`。同一个 `/big.bin` 在 `#0` 是 1000 B（`record 7`）、在 `#1` 是 300000 B（`inode 13`），这一对数字同时证明卷基址被算进了偏移。
+- **CI 覆盖两种文件系统**：ext4 的 `info` / `ls` 在 wasm-gc 与 js 下逐行 `diff`，`export` 出来的字节与生成器写入的图案逐字节比对，htree 目录 400 个条目全数；混合镜像上逐卷核对到内容层，越界卷号与非法值必须非零退出。
 
 这一版随本次提交发布到 mooncakes；在它上线之前，`moon add wwt1733/moonfs` 仍然拿到 0.3.0。
 
@@ -90,6 +92,7 @@ CLI、`examples/walk` 与浏览器 demo 都只调 `@vfs`，因此 ext4 与 NTFS 
 | 加密内容 | EFS 返回 `Encrypted`，不吐密文 | 加密 inode 拒绝读取 |
 | 命名数据流（ADS） | 是（列出并单独读出） | 不适用 |
 | 重解析点 / 符号链接 | 报 tag 与目标，不跟随 | 读出链接目标，但不跟随 |
+| 权限位 | 不适用（NTFS 无 POSIX 权限，`stat` 不打印该行） | 是（`i_mode`：`0644 (-rw-r--r--)`） |
 | 卷版本 | `$VOLUME_INFORMATION`（`info` 打印） | 不适用（按 feature 位判定） |
 
 ## ext4 验证方式（可重放）
@@ -203,10 +206,17 @@ moonfs export testdata/ext4.img /big.bin out.bin
 moonfs info <image>                 卷几何、NTFS 版本与分区数
 moonfs partitions <image>           分区表条目
 moonfs ls <image> [path]            列目录
-moonfs stat <image> <path>          单个条目：大小、占用、类型、标记
+moonfs stat <image> <path>          单个条目：大小、占用、类型、权限、标记
 moonfs cat <image> <path>[:stream]  输出默认流或命名数据流
 moonfs streams <image> <path>       列出命名数据流（ADS）
 moonfs export <image> <path> <out>  把文件解出到本地
+```
+
+所有子命令都接受 `--volume <n>`，按 `info` 列出的 `#` 号取卷（默认 0）。一块镜像里同时有 NTFS 与 ext4 分区时，同一套参数只需换卷号：
+
+```
+moonfs ls testdata/mixed-gpt.img /                        # #0，NTFS
+moonfs stat testdata/mixed-gpt.img /big.bin --volume 1    # #1，ext4
 ```
 
 `ls` 对压缩文件同时显示逻辑大小与占用大小。下面是**真实 Windows 卷**上的输出（wasm-gc 后端）：

@@ -47,6 +47,9 @@ pub(all) struct Entry {
   link_target : String
   /// 底层标识：`record 5` 或 `inode 2`。排查问题时用得上。
   reference : String
+  /// POSIX 权限位（含 `S_IFMT`）。ext4 直接取 `i_mode`；NTFS 没有这个概念，
+  /// 留 0——用 0 而不是编一个 0644 出来，调用方才判断得出"这一侧没有"。
+  mode : Int32
 }
 
 ///|
@@ -396,6 +399,7 @@ fn entry_of_ntfs(
     reparse,
     link_target,
     reference: "record " + e.record_number.to_string(),
+    mode: 0,
   }
 }
 
@@ -433,6 +437,7 @@ fn stat_ntfs(
     reparse,
     link_target,
     reference: "record " + number.to_string(),
+    mode: 0,
   }
 }
 
@@ -560,6 +565,7 @@ fn entry_of_ext4(
         reparse: "",
         link_target: "",
         reference: "inode " + e.inode.to_string(),
+        mode: 0,
       }
   }
   {
@@ -574,6 +580,7 @@ fn entry_of_ext4(
     reparse: "",
     link_target: link_target_ext4(img, sb, inode),
     reference: "inode " + e.inode.to_string(),
+    mode: inode.mode.to_int(),
   }
 }
 
@@ -597,6 +604,7 @@ fn stat_ext4(
     reparse: "",
     link_target: link_target_ext4(img, sb, inode),
     reference: "inode " + inode.number.to_string(),
+    mode: inode.mode.to_int(),
   }
 }
 

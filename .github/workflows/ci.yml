@@ -52,7 +52,14 @@ jobs:
           node tools/demo_smoke.js
 
       - name: CLI smoke test
-        run: moon run cmd/main --target wasm-gc -- info testdata/mbr-ntfs.img
+        run: |
+          set -euo pipefail
+          # 这个镜像只有分区表、没有可识别卷。要的是它明确说 0 个卷，
+          # 而不是把分区项当卷头读出一个"看起来合法"的卷——后者才是
+          # 探测顺序写反时的真实后果。
+          moon run cmd/main --target wasm-gc -- info testdata/mbr-ntfs.img | tee mbr.txt
+          grep -q "partitions: 1" mbr.txt
+          grep -q "volumes:    0 (no NTFS or ext4 volume found)" mbr.txt
 
       - name: End-to-end on the generated NTFS image
         run: |
@@ -168,6 +175,15 @@ jobs:
           grep -q "allocated:  258048 B" ext4-stat.txt
           run_cli stat testdata/ext4.img /unwritten.bin > ext4-stat-uninit.txt
           grep -q "allocated:  40960 B" ext4-stat-uninit.txt
+          # 权限位来自 i_mode，不是猜出来的：文件 0644、目录 0755
+          run_cli stat testdata/ext4.img /hello.txt | tee ext4-stat-mode.txt
+          grep -q "mode:       0644 (-rw-r--r--)" ext4-stat-mode.txt
+          run_cli stat testdata/ext4.img /sub | grep -q "mode:       0755 (drwxr-xr-x)"
+          # NTFS 没有 POSIX 权限位，这一行就不该出现
+          if run_cli stat testdata/synth-ntfs.img /big.bin | grep -q "^mode:"; then
+            echo "NTFS printed a mode line it cannot know" >&2
+            exit 1
+          fi
           run_cli export testdata/ext4.img /big.bin ext4-big.bin
           run_cli export testdata/ext4.img /unwritten.bin ext4-unwritten.bin
           run_cli export testdata/ext4.img /sparse.bin ext4-sparse.bin
@@ -186,6 +202,60 @@ jobs:
           assert open("ext4-sparse.bin", "rb").read() == bytes(100000), "sparse file did not read back as zeros"
           print("ext4 payloads verified through the shared CLI path")
           PY
+
+      - name: One image, two filesystems
+        run: |
+          set -euo pipefail
+          run_cli() {
+            echo "--- moonfs $* ---" >&2
+            timeout --signal=KILL 120 moon run cmd/main --target wasm-gc -- "$@"
+          }
+          # GPT 上两个分区：一个 NTFS、一个 ext4。这条要钉的不是"能跑"，
+          # 而是"同一套参数分别读"——所以两个卷都得验到内容层面。
+          run_cli info testdata/mixed-gpt.img | tee mixed-info.txt
+          grep -q "partitions: 2" mixed-info.txt
+          grep -q "#0 ntfs 3.1" mixed-info.txt
+          grep -q "#1 ext4  block=4096 B" mixed-info.txt
+
+          # 默认卷 #0 是 NTFS：ext4 独有的名字不该出现
+          run_cli ls testdata/mixed-gpt.img / > mixed-0.txt
+          grep -q "compressed.txt" mixed-0.txt
+          if grep -q "unwritten.bin" mixed-0.txt; then
+            echo "volume 0 leaked ext4 entries" >&2
+            exit 1
+          fi
+
+          # --volume 1 换成 ext4：NTFS 独有的名字不该出现
+          run_cli ls testdata/mixed-gpt.img / --volume 1 > mixed-1.txt
+          grep -q "unwritten.bin" mixed-1.txt
+          grep -q "many" mixed-1.txt
+          if grep -q "compressed.txt" mixed-1.txt; then
+            echo "--volume 1 still reads the NTFS side" >&2
+            exit 1
+          fi
+
+          # 同一个路径落在两个卷上是两个不同的文件。这一对断言同时证明
+          # 卷基址被加进了偏移，而不是两次都从分区 0 算起。
+          run_cli stat testdata/mixed-gpt.img /big.bin > mixed-stat-0.txt
+          grep -q "allocated:  1024 B" mixed-stat-0.txt
+          grep -q "record 7" mixed-stat-0.txt
+          run_cli stat testdata/mixed-gpt.img /big.bin --volume 1 > mixed-stat-1.txt
+          grep -q "allocated:  258048 B" mixed-stat-1.txt
+          grep -q "inode 13" mixed-stat-1.txt
+
+          # 跨后端一致：卷号不该在 js 上换个含义
+          moon run cmd/main --target js -- ls testdata/mixed-gpt.img / --volume 1 > mixed-1-js.txt
+          diff mixed-1.txt mixed-1-js.txt
+
+          # 越界与非法值必须失败，而不是静默退回 #0
+          if run_cli ls testdata/mixed-gpt.img / --volume 5 > /dev/null 2>&1; then
+            echo "--volume 5 should have failed" >&2
+            exit 1
+          fi
+          if run_cli ls testdata/mixed-gpt.img / --volume abc > /dev/null 2>&1; then
+            echo "--volume abc should have failed" >&2
+            exit 1
+          fi
 
       - name: Examples run on both filesystems
         run: |

@@ -79,6 +79,118 @@ test "vfs：分区内的 NTFS 卷能定位到，起点不是 0" {
 }
 
 ///|
+test "vfs：一块 GPT 上两个分区，两种文件系统各读各的" {
+  let img = match load_for_vfs("mixed-gpt.img") {
+    Some(v) => v
+    None => {
+      assert_true(false)
+      return
+    }
+  }
+  let found = @vfs.detect(img)
+  // 多卷循环在这块 fixture 之前从未被执行过：其余镜像最多一个卷
+  assert_eq(found.length(), 2)
+  assert_eq(found[0].kind(), "ntfs")
+  assert_eq(found[1].kind(), "ext4")
+  // 起点来自 GPT 分区项，不是 0——卷基址必须是 start_lba × 扇区大小
+  assert_eq(found[0].start_lba, 40L)
+  assert_eq(found[1].start_lba, 85L)
+  // ext4 搬进分区后几何不变，说明块号换算没把基址算进去两次
+  assert_eq(found[1].size_bytes(), 16777216L)
+  assert_eq(
+    found[1].describe(),
+    "ext4  block=4096 B  blocks=4096  inodes=4096  inode_size=256 B  groups=1  label=(unnamed)",
+  )
+
+  // 同一份内容在"独立镜像"与"分区内"必须逐字节相同
+  let standalone = match load_for_vfs("ext4.img") {
+    Some(v) => v
+    None => {
+      assert_true(false)
+      return
+    }
+  }
+  let plain = first_volume(standalone)
+  let in_partition = Some(found[1])
+  match (plain, in_partition) {
+    (Some(a), Some(b)) => {
+      let x = a.read("/big.bin") catch {
+        _ => {
+          assert_true(false)
+          return
+        }
+      }
+      let y = b.read("/big.bin") catch {
+        _ => {
+          assert_true(false)
+          return
+        }
+      }
+      assert_eq(x.length(), y.length())
+      assert_true(x == y)
+      // 占用也一致：洞、未初始化段在两种取法下都得算成同一批块
+      let sa = a.stat("/unwritten.bin") catch {
+        _ => {
+          assert_true(false)
+          return
+        }
+      }
+      let sb = b.stat("/unwritten.bin") catch {
+        _ => {
+          assert_true(false)
+          return
+        }
+      }
+      assert_eq(sa.allocated, 40960L)
+      assert_eq(sb.allocated, sa.allocated)
+    }
+    _ => assert_true(false)
+  }
+
+  // NTFS 那一侧同样要能读，且读的是它自己的内容
+  let ntfs_hello = found[0].read("/hello.txt") catch {
+    _ => {
+      assert_true(false)
+      return
+    }
+  }
+  let ext4_hello = found[1].read("/hello.txt") catch {
+    _ => {
+      assert_true(false)
+      return
+    }
+  }
+  assert_eq(@utf8.decode_lossy(ntfs_hello), @utf8.decode_lossy(ext4_hello))
+
+  // 命名流只在 NTFS 侧存在；ext4 侧必须是空表而不是默认流
+  assert_eq(found[1].streams("/hello.txt").length(), 0)
+
+  // 权限位只在 ext4 侧提供。0o100644 是普通文件 0644，0o40755 是目录 0755；
+  // NTFS 侧必须是 0（"这一侧没有这个概念"），不能编一个 0644 出来冒充。
+  let ext4_hello = found[1].stat("/hello.txt") catch {
+    _ => {
+      assert_true(false)
+      return
+    }
+  }
+  assert_eq(ext4_hello.mode, 33188) // 0o100644
+  let ext4_dir = found[1].stat("/sub") catch {
+    _ => {
+      assert_true(false)
+      return
+    }
+  }
+  assert_eq(ext4_dir.mode, 16877) // 0o40755
+  let ntfs_big = found[0].stat("/big.bin") catch {
+    _ => {
+      assert_true(false)
+      return
+    }
+  }
+  assert_eq(ntfs_big.mode, 0)
+}
+
+///|
 test "vfs：只有分区表、没有可识别卷时返回空而不是乱猜" {
   let img = match load_for_vfs("mbr-ntfs.img") {
     Some(v) => v
