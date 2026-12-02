@@ -19,7 +19,7 @@ git clone https://github.com/wwt1733/moonfs
 cd moonfs && moon test
 ```
 
-> 命名空间 `wwt1733` 对应 GitHub 账户，当前版本 0.3.0，已发布到 mooncakes.io。
+> 命名空间 `wwt1733` 对应 GitHub 账户，仓库当前版本 0.4.0；发布到 mooncakes 之前，`moon add` 拿到的仍是 0.3.0（ext4 只有库 API）。
 
 ## 为什么需要它
 
@@ -33,19 +33,22 @@ moonfs 用纯 MoonBit 实现镜像层与文件系统层的字节解析，不依�
 
 ## 分层结构
 
-解析分三层，每层只依赖上一层的输出，换一层不影响其他层：
+解析分四层，每层只依赖上一层的输出，换一层不影响其他层：
 
 | 层 | 包 | 职责 | 可替换点 |
 | --- | --- | --- | --- |
 | 字节层 | `@block` | 镜像当只读字节源，越界即报错 | 数据源换成文件 / 内存 / wasm 宿主内存 |
 | 定位层 | `@partition` | MBR / GPT → 卷起始偏移 | 裸卷传 0，分区内卷传 `start_lba` |
 | 结构层 | `@ntfs` / `@ext4` | 卷内结构 → 目录树与文件流 | 换文件系统只换这一层 |
+| 统一层 | `@vfs` | 探测卷；统一目录项、内容、命名流 | 加文件系统只加一个 `Fs` 变体 |
+
+CLI、`examples/walk` 与浏览器 demo 都只调 `@vfs`，因此 ext4 与 NTFS 走的是同一条代码路径——"ext4 只到库 API"这种裂缝从结构上就没有了。
 
 两条路径都在 CI 里：`testdata/synth-ntfs.img` 是裸卷（引导扇区在偏移 0），`testdata/win-ntfs.img` 是分区内卷（MBR，起点 LBA 128），同一个 `Volume::open` 各跑一遍。
 
 ## 当前进度
 
-这是 0.3.0 的状态，进度如实列出：
+这是 0.4.0 的状态，进度如实列出：
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
@@ -55,9 +58,22 @@ moonfs 用纯 MoonBit 实现镜像层与文件系统层的字节解析，不依�
 | `src/partition` | 已完成 | MBR 分区表、GPT 头与分区项（含 CRC32 校验） |
 | `src/ntfs` | **已完成** | 卷头、MFT 记录与 USA 修复、属性链、`$ATTRIBUTE_LIST` 合并（含非常驻列表）、runlist、`$I30` 目录枚举、数据流、LZNT1 解压、稀疏段 |
 | `src/ext4` | **只读核心已完成** | 超级块与 feature 白名单、块组描述符、inode、extent 树、目录、数据流 |
-| `cmd/main` | NTFS 已完成 | CLI：`info` / `partitions` / `ls` / `cat` / `streams` / `export`；ext4 目前只有库 API，没接 CLI |
+| `src/vfs` | **已完成** | 卷探测（裸卷优先、分区表回退）、统一目录项与内容读取、NTFS 命名流；ext4 上明确报"没有命名流"而不是拿默认流冒充 |
+| `cmd/main` | **两种文件系统都通** | CLI 七个子命令 `info` / `partitions` / `ls` / `stat` / `cat` / `streams` / `export`，NTFS 与 ext4 共用 |
 
 未完成的部分不会在文档里写成"已支持"。
+
+## 0.4.0 补上的落差
+
+0.3.0 里 ext4 只有库 API：`cmd/main` 一进去就找 NTFS 卷，拿一块 ext4 镜像连 `info` 都读不出卷。这一版补的就是这条裂缝：
+
+- **新增 `src/vfs`**：卷探测（裸卷优先、分区表回退）+ 统一的目录项 / 内容 / 命名流接口。`Fs` 是整个仓库里唯一需要按格式分支的地方。
+- **CLI 全量走统一层**：`info` / `partitions` / `ls` / `stat` / `cat` / `streams` / `export` 对 ext4 与 NTFS 一视同仁。
+- **新增 `stat` 子命令**：大小、实际占用、类型、底层标识（`record N` / `inode N`）、压缩 / 稀疏 / 加密 / 链接标记一次给全。
+- **`examples/walk` 不再只认 NTFS**：同一份示例走完 ext4 的整棵树，符号链接打印目标而不跟随。
+- **CI 覆盖两种文件系统**：ext4 的 `info` / `ls` 在 wasm-gc 与 js 下逐行 `diff`，`export` 出来的字节与生成器写入的图案逐字节比对，htree 目录 400 个条目全数。
+
+这一版随本次提交发布到 mooncakes；在它上线之前，`moon add wwt1733/moonfs` 仍然拿到 0.3.0。
 
 ## 支持矩阵
 
@@ -171,7 +187,15 @@ let inode = @ext4.resolve_path(img, sb, "/sub/nested.txt")
 let body = @ext4.read_inode_data(img, sb, inode)
 ```
 
-ext4 目前只到库 API，没有 CLI 子命令；能读什么、边界在哪，见上面的支持矩阵与「ext4 验证方式」。
+ext4 与 NTFS 共用同一套子命令，走的就是 `@vfs`：
+
+```
+moonfs ls testdata/ext4.img /
+moonfs stat testdata/ext4.img /big.bin
+moonfs export testdata/ext4.img /big.bin out.bin
+```
+
+能读什么、边界在哪，见上面的支持矩阵与「ext4 验证方式」。
 
 命令行：
 
@@ -179,6 +203,7 @@ ext4 目前只到库 API，没有 CLI 子命令；能读什么、边界在哪，
 moonfs info <image>                 卷几何、NTFS 版本与分区数
 moonfs partitions <image>           分区表条目
 moonfs ls <image> [path]            列目录
+moonfs stat <image> <path>          单个条目：大小、占用、类型、标记
 moonfs cat <image> <path>[:stream]  输出默认流或命名数据流
 moonfs streams <image> <path>       列出命名数据流（ADS）
 moonfs export <image> <path> <out>  把文件解出到本地
@@ -231,6 +256,7 @@ moon test --target wasm-gc
 - **跨记录属性的样本。** `split.bin` 的 `$DATA` 被拆成两段、分放在两条 MFT 记录和两个不相邻的簇上，靠常驻的 `$ATTRIBUTE_LIST` 串起来；`deep.bin` 更进一步，列表自己也搬到簇上，成为非常驻属性。只读主记录不会报错——会给出一半内容，所以两条都断言 2000 字节全对。
 - **MFT 自身被拆段。** `testdata/synth-mft-split.img` 由 `tools/make_split_mft_image.py` 生成：`$MFT` 的 `$DATA` 分成 LCN 10..17 与 20..27 两段，列表非常驻，根目录记录 5 与文件记录 6 都在第二段里。要读它们必须先解开「读扩展记录要 MFT、MFT 布局又在 MFT 里」这个循环——列表带着自己的 runlist，按普通数据读即可。回退修复后这条测试会报 `MFT runs = 1`。同一镜像里还有一个 `secret.bin`（EFS 加密标志）：读取必须抛 `Encrypted` 并带上路径，测试断言返回零字节——把密文当内容返回会让调用方以为读成功了。
 - **命名数据流与重解析点。** `hello.txt` 上挂了一个 `:meta` 流：`streams` 要列出来、`cat /hello.txt:meta` 要读出 9 字节，而默认流仍是 14 字节——两件事都得对。`link.txt` 是指向 `\??\C:\Windows\notepad.exe` 的符号链接，那个文件不在镜像里：`ls` 标 `reparse:symlink`，`cat` 必须报错并给出目标，不能返回 0 字节冒充空文件。
+- **卷抽象不是摆设。** `tests/e2e/vfs_test.mbt` 用同一组调用打两种文件系统：`read` / `stat` / `list` 在 ext4 与 NTFS 上语义相同，差异只出现在该出现的地方——ext4 的 `streams` 返回空表而不是报错，符号链接只交出目标不跟随。`stat` 的 `allocated` 在 ext4 上按 extent 覆盖的块算，`big.bin` 63 块、`unwritten.bin` 10 块、`sparse.bin` 0 块，三个数分别对应洞、未初始化段与空 extent 树；只看内容全是零的话，后两者会"碰巧通过"。
 - **跨后端一致。** 同一套端到端断言（`tests/e2e`）在 native / JS / wasm-gc 三个后端各跑一遍。CI 还会在 wasm-gc 下真正执行 `export`，把解出的内容与生成器写入的值逐字节比对——如果压缩解压只在 native 正确，这一步会挂。
 - **CLI 输出跨后端逐行比对。** `ls` 与 `info` 在 wasm-gc 与 js 下各跑一次，`diff` 必须为空。这条不是形式主义：js 的 `process.argv` 会把解释器与脚本路径带进来，早先的 `main` 假定子命令固定在 `argv[1]`，在 js 上第一条命令就报 `unknown command`，而 wasm-gc 一切正常——不比对就发现不了。
 - **版本号来自磁盘，不是常量。** `$VOLUME_INFORMATION` 读出来的 3.1 在合成镜像与真实 Windows 卷上都要成立；后者是 Windows 自己写的值。

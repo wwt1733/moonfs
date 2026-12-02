@@ -3,6 +3,7 @@ import {
   "wwt1733/moonfs/src/ext4",
   "wwt1733/moonfs/src/ntfs",
   "wwt1733/moonfs/src/partition",
+  "wwt1733/moonfs/src/vfs",
   "moonbitlang/x/fs",
   "moonbitlang/core/encoding/utf8",
 } for "test"

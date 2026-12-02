@@ -3,6 +3,9 @@
 // 这里不碰 DOM，也不读文件：JS 把 `Uint8Array` 递进来，这里返回一段 JSON，
 // 由页面去渲染。保持无状态——每次调用都从字节重新解析，页面因此不会和
 // 解析器持有的中间状态产生分歧。
+//
+// 卷探测与目录/内容读取全部走 `@vfs`，和 CLI、examples/walk 是同一条路径。
+// 页面里看到的行为和命令行里看到的行为因此不会分叉。
 
 ///|
 /// 把函数挂到 `globalThis` 上，页面直接调用。
@@ -21,20 +24,6 @@ fn main {
   expose_read(read)
 }
 
-///|
-/// 检测到的一个卷。
-enum Fs {
-  Ntfs(@ntfs.Volume)
-  Ext4(@ext4.Superblock)
-}
-
-///|
-struct Found {
-  /// 卷在镜像里的起始 LBA，裸卷是 0。
-  start_lba : Int64
-  fs : Fs
-}
-
 // ---------------------------------------------------------------------------
 // 出口
 // ---------------------------------------------------------------------------
@@ -48,7 +37,7 @@ fn describe(data : Bytes) -> String {
         "无法把这个文件当成磁盘镜像：长度或扇区大小不合法",
       )
   }
-  let found = find_volumes(img)
+  let found = @vfs.detect(img)
   if found.is_empty() {
     return err_json(
       "没有找到 NTFS 或 ext4 卷。支持裸卷与 MBR / GPT 分区表镜像。",
@@ -57,7 +46,7 @@ fn describe(data : Bytes) -> String {
   let mut out = "{\"ok\":true,\"size\":" +
     img.size().to_string() +
     ",\"volumes\":["
-  for i, f in found {
+  for i, vol in found {
     if i > 0 {
       out = out + ","
     }
@@ -65,13 +54,13 @@ fn describe(data : Bytes) -> String {
       "{\"i\":" +
       i.to_string() +
       ",\"start\":" +
-      f.start_lba.to_string() +
+      vol.start_lba.to_string() +
       ",\"fs\":" +
-      quote(fs_name(f.fs)) +
+      quote(vol.kind()) +
       ",\"label\":" +
-      quote(fs_label(f.fs)) +
+      quote(vol.describe()) +
       ",\"root\":" +
-      list_json(img, f.fs, "/") +
+      entries_json(vol, "/") +
       "}"
   }
   out + "]}"
@@ -83,15 +72,15 @@ fn list(data : Bytes, volume : Int32, path : String) -> String {
   let img = @block.Image::from_bytes(data) catch {
     _ => return err_json("镜像不合法")
   }
-  let found = find_volumes(img)
-  let f = match nth(found, volume) {
+  let found = @vfs.detect(img)
+  let vol = match nth(found, volume) {
     None => return err_json("卷序号越界")
-    Some(f) => f
+    Some(v) => v
   }
   "{\"ok\":true,\"path\":" +
   quote(path) +
   ",\"entries\":" +
-  list_json(img, f.fs, path) +
+  entries_json(vol, path) +
   "}"
 }
 
@@ -101,15 +90,14 @@ fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String {
   let img = @block.Image::from_bytes(data) catch {
     _ => return err_json("镜像不合法")
   }
-  let found = find_volumes(img)
-  let f = match nth(found, volume) {
+  let found = @vfs.detect(img)
+  let vol = match nth(found, volume) {
     None => return err_json("卷序号越界")
-    Some(f) => f
+    Some(v) => v
   }
   let cap = if max <= 0 { 4096 } else if max > 65536 { 65536 } else { max }
-  let body = match read_path(img, f.fs, path) {
-    Ok(body) => body
-    Err(msg) => return err_json(msg)
+  let body = vol.read(path) catch {
+    err => return err_json(@vfs.describe_error(err))
   }
   let total = body.length()
   let shown = if total > cap { cap } else { total }
@@ -131,219 +119,29 @@ fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 探测
+// 目录项
 // ---------------------------------------------------------------------------
 
 ///|
-fn find_volumes(img : @block.Image) -> Array[Found] {
-  let out : Array[Found] = []
-  // 裸卷：引导扇区直接在偏移 0。命中就不再看分区表——否则会拿卷头当 MBR 读。
-  match detect(img, 0L) {
-    Some(fs) => {
-      out.push({ start_lba: 0L, fs, })
-      return out
-    }
-    None => ()
-  }
-  match try_partitions(img) {
-    None => ()
-    Some(parts) =>
-      for p in parts {
-        match detect(img, p.start_lba) {
-          Some(fs) => out.push({ start_lba: p.start_lba, fs, })
-          None => ()
-        }
-      }
-  }
-  out
-}
-
-///|
-fn detect(img : @block.Image, start_lba : Int64) -> Fs? {
-  match try_ntfs(img, start_lba) {
-    Some(vol) => Some(Fs::Ntfs(vol))
-    None =>
-      match try_ext4(img, start_lba) {
-        Some(sb) => Some(Fs::Ext4(sb))
-        None => None
-      }
-  }
-}
-
-///|
-fn try_ntfs(img : @block.Image, start_lba : Int64) -> @ntfs.Volume? {
-  let vol = @ntfs.Volume::open(img, start_lba) catch { _ => return None }
-  Some(vol)
-}
-
-///|
-fn try_ext4(img : @block.Image, start_lba : Int64) -> @ext4.Superblock? {
-  let sb = @ext4.Superblock::open(img, start_lba) catch { _ => return None }
-  Some(sb)
-}
-
-///|
-fn try_partitions(img : @block.Image) -> Array[@partition.Partition]? {
-  let parts = @partition.read(img) catch { _ => return None }
-  Some(parts)
-}
-
-// ---------------------------------------------------------------------------
-// 列目录 / 读文件
-// ---------------------------------------------------------------------------
-
-///|
-fn list_json(img : @block.Image, fs : Fs, path : String) -> String {
-  match fs {
-    Ntfs(vol) => ntfs_list_json(img, vol, path)
-    Ext4(sb) => ext4_list_json(img, sb, path)
-  }
-}
-
-///|
-fn ntfs_list_json(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  path : String,
-) -> String {
-  let mft = @ntfs.Mft::open(img, vol) catch { _ => return "[]" }
-  let number = match ntfs_resolve(img, vol, mft, path) {
-    Some(n) => n
-    None => return "[]"
-  }
-  let entries = @ntfs.list_directory(img, vol, mft, number) catch {
-    _ => return "[]"
-  }
+/// 目录项的 JSON。字段压到一个字母是为了让页面少解析一点，不是随手起的：
+/// `n` name / `s` size / `d` directory。
+fn entries_json(vol : @vfs.Volume, path : String) -> String {
+  let entries = vol.list(path) catch { _ => return "[]" }
   let mut out = "["
-  for i, e in entries {
+  for i, entry in entries {
     if i > 0 {
       out = out + ","
     }
     out = out +
       "{\"n\":" +
-      quote(e.name) +
+      quote(entry.name) +
       ",\"s\":" +
-      e.logical_size.to_string() +
+      entry.size.to_string() +
       ",\"d\":" +
-      e.is_directory().to_string() +
+      entry.directory.to_string() +
       "}"
   }
   out + "]"
-}
-
-///|
-/// 按路径找到 NTFS 记录号；根目录固定是 5。
-fn ntfs_resolve(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  path : String,
-) -> Int64? {
-  let mut current = 5L
-  for seg in split_path(path) {
-    let entries = @ntfs.list_directory(img, vol, mft, current) catch {
-      _ => return None
-    }
-    let mut next : Int64? = None
-    for e in entries {
-      if e.name == seg {
-        next = Some(e.record_number)
-      }
-    }
-    match next {
-      None => return None
-      Some(n) => current = n
-    }
-  }
-  Some(current)
-}
-
-///|
-fn ext4_list_json(
-  img : @block.Image,
-  sb : @ext4.Superblock,
-  path : String,
-) -> String {
-  let dir = ext4_resolve(img, sb, path) catch { _ => return "[]" }
-  let entries = @ext4.list_directory(img, sb, dir) catch { _ => return "[]" }
-  let mut out = "["
-  let mut first = true
-  for e in entries {
-    if e.name == "." || e.name == ".." {
-      continue
-    }
-    // 目录项只带 inode 号与类型，大小要再去读一次 inode
-    let size = ext4_size_of(img, sb, e.inode)
-    if !first {
-      out = out + ","
-    }
-    first = false
-    out = out +
-      "{\"n\":" +
-      quote(e.name) +
-      ",\"s\":" +
-      size.to_string() +
-      ",\"d\":" +
-      e.is_directory().to_string() +
-      "}"
-  }
-  out + "]"
-}
-
-///|
-fn ext4_size_of(
-  img : @block.Image,
-  sb : @ext4.Superblock,
-  inode : Int64,
-) -> Int64 {
-  let parsed = @ext4.read_inode(img, sb, inode) catch { _ => return 0L }
-  parsed.size
-}
-
-///|
-fn ext4_resolve(
-  img : @block.Image,
-  sb : @ext4.Superblock,
-  path : String,
-) -> @ext4.Inode raise @ext4.Ext4Error {
-  let clean = split_path(path)
-  if clean.is_empty() {
-    // 根目录固定是 inode 2
-    return @ext4.read_inode(img, sb, 2L)
-  }
-  @ext4.resolve_path(img, sb, path)
-}
-
-///|
-fn read_path(
-  img : @block.Image,
-  fs : Fs,
-  path : String,
-) -> Result[Bytes, String] {
-  match fs {
-    Ntfs(vol) => {
-      let mft = @ntfs.Mft::open(img, vol) catch {
-        err => return Err(@ntfs.describe_error(err))
-      }
-      let number = match ntfs_resolve(img, vol, mft, path) {
-        Some(n) => n
-        None => return Err("路径不存在：" + path)
-      }
-      let body = @ntfs.read_file(img, vol, mft, number) catch {
-        err => return Err(@ntfs.describe_error(err))
-      }
-      Ok(body)
-    }
-    Ext4(sb) => {
-      let inode = ext4_resolve(img, sb, path) catch {
-        _ => return Err("路径不存在：" + path)
-      }
-      let body = @ext4.read_inode_data(img, sb, inode) catch {
-        err => return Err(@ext4.describe_error(err))
-      }
-      Ok(body)
-    }
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -351,49 +149,11 @@ fn read_path(
 // ---------------------------------------------------------------------------
 
 ///|
-fn nth(found : Array[Found], i : Int32) -> Found? {
+fn nth(found : Array[@vfs.Volume], i : Int32) -> @vfs.Volume? {
   if i < 0 || i >= found.length() {
     return None
   }
   Some(found[i])
-}
-
-///|
-fn split_path(path : String) -> Array[String] {
-  let out : Array[String] = []
-  for seg in path.split("/") {
-    let s = seg.to_owned()
-    if s != "" && s != "." {
-      out.push(s)
-    }
-  }
-  out
-}
-
-///|
-fn fs_name(fs : Fs) -> String {
-  match fs {
-    Ntfs(_) => "ntfs"
-    Ext4(_) => "ext4"
-  }
-}
-
-///|
-fn fs_label(fs : Fs) -> String {
-  match fs {
-    Ntfs(vol) =>
-      "NTFS · cluster " +
-      vol.cluster_size.to_string() +
-      " B · " +
-      (vol.total_sectors * vol.bytes_per_sector.to_int64()).to_string() +
-      " B"
-    Ext4(sb) =>
-      "ext4 · block " +
-      sb.block_size.to_string() +
-      " B · " +
-      sb.blocks_count.to_string() +
-      " 块"
-  }
 }
 
 ///|

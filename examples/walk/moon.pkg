@@ -1,7 +1,6 @@
 import {
   "wwt1733/moonfs/src/block",
-  "wwt1733/moonfs/src/partition",
-  "wwt1733/moonfs/src/ntfs",
+  "wwt1733/moonfs/src/vfs",
   "moonbitlang/x/fs",
   "moonbitlang/core/env",
 }

@@ -1,9 +1,18 @@
+// moonfs 命令行入口。
+//
+// 这一层只做三件事：读镜像、按子命令取数、打印。文件系统的差异全部
+// 收敛在 `@vfs` 里，所以下面没有任何一处判断"这是 NTFS 还是 ext4"。
+//
+// 用法：
+//   moonfs info <image>
+//   moonfs partitions <image>
+//   moonfs ls <image> [path]
+//   moonfs stat <image> <path>
+//   moonfs cat <image> <path>[:stream]
+//   moonfs streams <image> <path>
+//   moonfs export <image> <path> <out>
+
 ///|
-/// moonfs 命令行入口。
-///
-/// 用法：
-///   moonfs info <image>
-///   moonfs partitions <image>
 fn usage() -> Unit {
   println("moonfs — read-only filesystem image inspector")
   println("")
@@ -13,6 +22,7 @@ fn usage() -> Unit {
   )
   println("  moonfs partitions <image>           partition table entries")
   println("  moonfs ls <image> [path]            list a directory (default /)")
+  println("  moonfs stat <image> <path>          one entry: sizes, type, flags")
   println(
     "  moonfs cat <image> <path>[:stream]   print the default or a named stream",
   )
@@ -97,6 +107,29 @@ fn fail(message : String) -> Unit {
 }
 
 ///|
+fn pad_right(text : String, width : Int32) -> String {
+  let mut out = text
+  while out.length() < width {
+    out = out + " "
+  }
+  out
+}
+
+///|
+/// 拿镜像里的第一个卷；拿不到就打印原因并退出。
+///
+/// 返回 `Option` 而不是直接退出，是为了让 `match` 显式处理"没有卷"这一支，
+/// 而不是靠调用方记得检查返回码。
+fn first_volume(img : @block.Image) -> @vfs.Volume? {
+  let found = @vfs.detect(img)
+  if found.is_empty() {
+    fail("no NTFS or ext4 volume found in this image")
+    return None
+  }
+  Some(found[0])
+}
+
+///|
 fn cmd_partitions(path : String) -> Unit {
   match read_image(path) {
     Err(message) => fail(message)
@@ -118,51 +151,22 @@ fn cmd_partitions(path : String) -> Unit {
 }
 
 ///|
-/// 把卷序列号格式化成 Windows 的 `dir` 那样：8 位十六进制，中间一个连字符。
-fn hex_serial(serial : Int64) -> String {
-  let chars : Array[Char] = []
-  for i in 0..<8 {
-    if i == 4 {
-      chars.push('-')
-    }
-    let nibble = ((serial >> ((7 - i) * 4)) & 0xFL).to_int()
-    let code = if nibble < 10 { 48 + nibble } else { 55 + nibble }
-    if code.to_char() is Some(c) {
-      chars.push(c)
-    }
+/// 卷在 `info` 里的序号：跟着分区表走，裸卷记 0。
+fn volume_index(
+  vol : @vfs.Volume,
+  parts : Array[@partition.Partition],
+) -> Int32 {
+  if vol.start_lba == 0L {
+    return 0
   }
-  String::from_array(chars)
-}
-
-///|
-/// 卷版本文本（`3.1` 这种）。读不出来时给 `?`，不影响其余几何信息——
-/// 一份镜像的簇大小照样有用，不该因为元文件缺失就什么都不打印。
-fn version_text(img : @block.Image, vol : @ntfs.Volume) -> String {
-  let mft = @ntfs.Mft::open(img, vol) catch { _ => return "?" }
-  let version = @ntfs.read_volume_version(img, vol, mft) catch {
-    _ => return "?"
+  let mut i = 0
+  for part in parts {
+    if part.start_lba == vol.start_lba {
+      return i
+    }
+    i = i + 1
   }
-  version.major.to_string() + "." + version.minor.to_string()
-}
-
-///|
-/// 打印一个卷。识别不出 NTFS 卷头就安静跳过：镜像里可能只有分区表。
-fn print_volume(img : @block.Image, label : String, base_lba : Int64) -> Unit {
-  let volume = @ntfs.Volume::open(img, base_lba) catch { _ => return }
-  println(
-    "  " +
-    label +
-    " ntfs " +
-    version_text(img, volume) +
-    "  cluster=" +
-    volume.cluster_size.to_string() +
-    " B  mft_record=" +
-    volume.mft_record_size.to_string() +
-    " B  index_record=" +
-    volume.index_record_size.to_string() +
-    " B  serial=" +
-    hex_serial(volume.serial_number),
-  )
+  0
 }
 
 ///|
@@ -181,21 +185,234 @@ fn cmd_info(path : String) -> Unit {
       )
       let parts = @partition.read(img) catch { _ => [] }
       println("partitions: " + parts.length().to_string())
-      if parts.length() == 0 {
-        // 裸卷：没有分区表，卷就从偏移 0 开始
-        print_volume(img, "#0", 0L)
+      let found = @vfs.detect(img)
+      if found.is_empty() {
+        println("volumes:    0 (no NTFS or ext4 volume found)")
+        return
       }
-      for part in parts {
-        print_volume(img, "#" + part.index.to_string(), part.start_lba)
+      for vol in found {
+        let mut line = "  #" +
+          volume_index(vol, parts).to_string() +
+          " " +
+          vol.describe()
+        let note = vol.notes()
+        if note != "" {
+          line = line + "  [" + note + "]"
+        }
+        println(line)
       }
     }
   }
 }
 
 ///|
+fn cmd_ls(image_path : String, sub_path : String) -> Unit {
+  match read_image(image_path) {
+    Err(message) => fail(message)
+    Ok(img) =>
+      match first_volume(img) {
+        None => ()
+        Some(vol) => {
+          let entries = vol.list(sub_path) catch {
+            err => {
+              fail(@vfs.describe_error(err))
+              return
+            }
+          }
+          for entry in entries {
+            println(
+              pad_right(entry.name, 28) +
+              pad_right(entry.size.to_string() + " B", 14) +
+              entry.marks(),
+            )
+          }
+        }
+      }
+  }
+}
+
+///|
+fn entry_type(entry : @vfs.Entry) -> String {
+  if entry.directory {
+    "directory"
+  } else if entry.symlink {
+    "symlink"
+  } else {
+    "file"
+  }
+}
+
+///|
+/// `stat` 的 flags 行。不用 `Entry::marks`：那里带前导空格，是给 `ls`
+/// 拼接用的，这里要的是能单独读的一行。
+fn flags_text(entry : @vfs.Entry) -> String {
+  let parts : Array[String] = []
+  if entry.directory {
+    parts.push("dir")
+  }
+  if entry.compressed {
+    parts.push("compressed")
+  }
+  if entry.sparse {
+    parts.push("sparse")
+  }
+  if entry.encrypted {
+    parts.push("encrypted")
+  }
+  if entry.reparse != "" {
+    parts.push("reparse:" + entry.reparse)
+  }
+  if parts.is_empty() {
+    return "none"
+  }
+  let mut out = ""
+  for part in parts {
+    if out != "" {
+      out = out + " "
+    }
+    out = out + part
+  }
+  out
+}
+
+///|
+fn cmd_stat(image_path : String, sub_path : String) -> Unit {
+  match read_image(image_path) {
+    Err(message) => fail(message)
+    Ok(img) =>
+      match first_volume(img) {
+        None => ()
+        Some(vol) => {
+          let entry = vol.stat(sub_path) catch {
+            err => {
+              fail(@vfs.describe_error(err))
+              return
+            }
+          }
+          println("path:       " + sub_path)
+          println("name:       " + entry.name)
+          println("type:       " + entry_type(entry))
+          println("size:       " + entry.size.to_string() + " B")
+          println("allocated:  " + entry.allocated.to_string() + " B")
+          println("reference:  " + entry.reference)
+          println("flags:      " + flags_text(entry))
+        }
+      }
+  }
+}
+
+///|
+fn cmd_cat(image_path : String, sub_path : String) -> Unit {
+  match read_image(image_path) {
+    Err(message) => fail(message)
+    Ok(img) =>
+      match first_volume(img) {
+        None => ()
+        Some(vol) => {
+          // `path:stream` 表示读命名数据流；冒号后没有内容就是默认流
+          let pieces : Array[String] = []
+          for piece in sub_path.split(":") {
+            pieces.push(piece.to_owned())
+          }
+          let file_part = if pieces.length() > 0 { pieces[0] } else { "" }
+          let stream = if pieces.length() > 1 { pieces[1] } else { "" }
+          let data = if stream == "" {
+            vol.read(file_part) catch {
+              err => {
+                fail(@vfs.describe_error(err))
+                return
+              }
+            }
+          } else {
+            vol.read_stream(file_part, stream) catch {
+              err => {
+                fail(@vfs.describe_error(err))
+                return
+              }
+            }
+          }
+          println(@utf8.decode_lossy(data))
+        }
+      }
+  }
+}
+
+///|
+fn cmd_streams(image_path : String, sub_path : String) -> Unit {
+  match read_image(image_path) {
+    Err(message) => fail(message)
+    Ok(img) =>
+      match first_volume(img) {
+        None => ()
+        Some(vol) => {
+          let streams = vol.streams(sub_path) catch {
+            err => {
+              fail(@vfs.describe_error(err))
+              return
+            }
+          }
+          if streams.length() == 0 {
+            println("no named data streams")
+            return
+          }
+          for stream in streams {
+            let mut marks = ""
+            if stream.compressed {
+              marks = marks + " compressed"
+            }
+            if stream.sparse {
+              marks = marks + " sparse"
+            }
+            if stream.encrypted {
+              marks = marks + " encrypted"
+            }
+            println(
+              pad_right(stream.name, 28) +
+              pad_right(stream.size.to_string() + " B", 14) +
+              marks,
+            )
+          }
+        }
+      }
+  }
+}
+
+///|
+fn cmd_export(
+  image_path : String,
+  sub_path : String,
+  out_path : String,
+) -> Unit {
+  match read_image(image_path) {
+    Err(message) => fail(message)
+    Ok(img) =>
+      match first_volume(img) {
+        None => ()
+        Some(vol) => {
+          let data = vol.read(sub_path) catch {
+            err => {
+              fail(@vfs.describe_error(err))
+              return
+            }
+          }
+          @fs.write_bytes_to_file(out_path, data) catch {
+            _ => {
+              println("error: cannot write " + out_path)
+              return
+            }
+          }
+          println(
+            "wrote " + out_path + " (" + data.length().to_string() + " bytes)",
+          )
+        }
+      }
+  }
+}
+
+///|
 fn is_command(name : String) -> Bool {
   match name {
-    "info" | "partitions" | "ls" | "cat" | "export" | "streams" => true
+    "info" | "partitions" | "ls" | "stat" | "cat" | "export" | "streams" => true
     _ => false
   }
 }
@@ -228,6 +445,12 @@ fn main {
       let sub = if args.length() > start + 2 { args[start + 2] } else { "/" }
       cmd_ls(path, sub)
     }
+    "stat" =>
+      if args.length() > start + 2 {
+        cmd_stat(path, args[start + 2])
+      } else {
+        usage()
+      }
     "streams" => {
       let sub = if args.length() > start + 2 { args[start + 2] } else { "/" }
       cmd_streams(path, sub)
@@ -245,318 +468,5 @@ fn main {
         usage()
       }
     _ => usage()
-  }
-}
-
-///|
-/// 尝试在指定扇区打开 NTFS 卷，失败返回 None。
-fn try_volume(img : @block.Image, lba : Int64) -> @ntfs.Volume? {
-  let vol = @ntfs.Volume::open(img, lba) catch { _ => return None }
-  Some(vol)
-}
-
-///|
-/// 在镜像里找 NTFS 卷：先看分区表，找不到就把整个镜像当作裸卷。
-fn open_volume(img : @block.Image) -> Result[@ntfs.Volume, String] {
-  let parts = @partition.read(img) catch { _ => [] }
-  for part in parts {
-    if try_volume(img, part.start_lba) is Some(vol) {
-      return Ok(vol)
-    }
-  }
-  match try_volume(img, 0L) {
-    Some(vol) => Ok(vol)
-    None => Err("no NTFS volume found in this image")
-  }
-}
-
-///|
-fn pad_right(text : String, width : Int32) -> String {
-  let mut out = text
-  while out.length() < width {
-    out = out + " "
-  }
-  out
-}
-
-///|
-fn ntfs_error_text(err : @ntfs.NtfsError) -> String {
-  @ntfs.describe_error(err)
-}
-
-///|
-/// 把一个路径解析成 MFT 记录号。根目录固定是 5。
-///
-/// 用 `Result` 而不是抛错：跨包不能构造 NTFS 的 suberror 变体，
-/// 而且调用方需要区分"路径不存在"和"镜像坏了"。
-fn resolve_path(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  path : String,
-) -> Result[Int64, String] {
-  let mut current = 5L
-  for segment in path.split("/") {
-    let name = segment.to_owned()
-    if name == "" {
-      continue
-    }
-    let entries = @ntfs.list_directory(img, vol, mft, current) catch {
-      err => return Err(@ntfs.describe_error(err))
-    }
-    let mut found = false
-    for entry in entries {
-      if entry.name == name {
-        current = entry.record_number
-        found = true
-        break
-      }
-    }
-    if !found {
-      return Err("no entry named \"" + name + "\" under " + path)
-    }
-  }
-  Ok(current)
-}
-
-///|
-fn describe_entry(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  entry : @ntfs.DirEntry,
-) -> String {
-  let info = @ntfs.stat_record(img, vol, mft, entry.record_number) catch {
-    _ =>
-      {
-        number: entry.record_number,
-        logical_size: entry.logical_size,
-        allocated_size: entry.allocated_size,
-        compressed: false,
-        encrypted: false,
-        sparse: false,
-        is_directory: entry.is_directory(),
-      }
-  }
-  let mut marks = ""
-  if info.is_directory {
-    marks = marks + " dir"
-  }
-  if info.compressed {
-    marks = marks + " compressed"
-    marks = marks + " (" + info.allocated_size.to_string() + " B allocated)"
-  }
-  if info.sparse {
-    marks = marks + " sparse"
-  }
-  if info.encrypted {
-    marks = marks + " encrypted"
-  }
-  let reparse = @ntfs.reparse_of(img, vol, mft, entry.record_number) catch {
-    _ => None
-  }
-  if reparse is Some(rp) {
-    marks = marks + " reparse:" + rp.kind
-  }
-  pad_right(entry.name, 28) +
-  pad_right(info.logical_size.to_string() + " B", 14) +
-  marks
-}
-
-///|
-fn cmd_ls(image_path : String, sub_path : String) -> Unit {
-  match read_image(image_path) {
-    Err(message) => fail(message)
-    Ok(img) => {
-      let vol = match open_volume(img) {
-        Ok(v) => v
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let mft = @ntfs.Mft::open(img, vol) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      let number = match resolve_path(img, vol, mft, sub_path) {
-        Ok(n) => n
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let entries = @ntfs.list_directory(img, vol, mft, number) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      for entry in entries {
-        // "." 和 ".." 是目录自引用，不是子项；Windows 资源管理器也不显示
-        if entry.name == "." || entry.name == ".." {
-          continue
-        }
-        println(describe_entry(img, vol, mft, entry))
-      }
-    }
-  }
-}
-
-///|
-fn cmd_cat(image_path : String, sub_path : String) -> Unit {
-  match read_image(image_path) {
-    Err(message) => fail(message)
-    Ok(img) => {
-      let vol = match open_volume(img) {
-        Ok(v) => v
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let mft = @ntfs.Mft::open(img, vol) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      // `path:stream` 表示读命名数据流；冒号后没有内容就是默认流
-      let pieces : Array[String] = []
-      for piece in sub_path.split(":") {
-        pieces.push(piece.to_owned())
-      }
-      let file_part = if pieces.length() > 0 { pieces[0] } else { "" }
-      let stream = if pieces.length() > 1 { pieces[1] } else { "" }
-      let number = match resolve_path(img, vol, mft, file_part) {
-        Ok(n) => n
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let data = if stream == "" {
-        @ntfs.read_file(img, vol, mft, number) catch {
-          err => {
-            fail(ntfs_error_text(err))
-            return
-          }
-        }
-      } else {
-        @ntfs.read_named_stream(img, vol, mft, number, stream) catch {
-          err => {
-            fail(ntfs_error_text(err))
-            return
-          }
-        }
-      }
-      println(@utf8.decode_lossy(data))
-    }
-  }
-}
-
-///|
-fn cmd_streams(image_path : String, sub_path : String) -> Unit {
-  match read_image(image_path) {
-    Err(message) => fail(message)
-    Ok(img) => {
-      let vol = match open_volume(img) {
-        Ok(v) => v
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let mft = @ntfs.Mft::open(img, vol) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      let number = match resolve_path(img, vol, mft, sub_path) {
-        Ok(n) => n
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let streams = @ntfs.list_streams(img, vol, mft, number) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      if streams.length() == 0 {
-        println("no named data streams")
-        return
-      }
-      for stream in streams {
-        let mut marks = ""
-        if stream.compressed {
-          marks = marks + " compressed"
-        }
-        if stream.sparse {
-          marks = marks + " sparse"
-        }
-        if stream.encrypted {
-          marks = marks + " encrypted"
-        }
-        println(
-          pad_right(stream.name, 28) +
-          pad_right(stream.size.to_string() + " B", 14) +
-          marks,
-        )
-      }
-    }
-  }
-}
-
-///|
-fn cmd_export(
-  image_path : String,
-  sub_path : String,
-  out_path : String,
-) -> Unit {
-  match read_image(image_path) {
-    Err(message) => fail(message)
-    Ok(img) => {
-      let vol = match open_volume(img) {
-        Ok(v) => v
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let mft = @ntfs.Mft::open(img, vol) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      let number = match resolve_path(img, vol, mft, sub_path) {
-        Ok(n) => n
-        Err(message) => {
-          fail(message)
-          return
-        }
-      }
-      let data = @ntfs.read_file(img, vol, mft, number) catch {
-        err => {
-          fail(ntfs_error_text(err))
-          return
-        }
-      }
-      @fs.write_bytes_to_file(out_path, data) catch {
-        _ => {
-          println("error: cannot write " + out_path)
-          return
-        }
-      }
-      println(
-        "wrote " + out_path + " (" + data.length().to_string() + " bytes)",
-      )
-    }
   }
 }

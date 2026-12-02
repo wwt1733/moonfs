@@ -138,3 +138,61 @@ jobs:
           grep -q "/deep.bin  2000 B" walk.txt
           timeout --signal=KILL 120 moon run examples/walk --target js -- testdata/synth-ntfs.img > walk-js.txt
           diff walk.txt walk-js.txt
+
+      - name: End-to-end on the ext4 image through the same CLI
+        run: |
+          set -euo pipefail
+          run_cli() {
+            echo "--- moonfs $* ---" >&2
+            timeout --signal=KILL 120 moon run cmd/main --target wasm-gc -- "$@"
+          }
+          # 同一份 CLI、同一个卷抽象，换一块 ext4 镜像。这里断言的不是
+          # "能跑"，而是 ext4 走到和 NTFS 同一条路径上。
+          run_cli info testdata/ext4.img > ext4-info.txt
+          grep -q "ext4" ext4-info.txt
+          grep -q "block=4096 B" ext4-info.txt
+          moon run cmd/main --target js -- info testdata/ext4.img > ext4-info-js.txt
+          diff ext4-info.txt ext4-info-js.txt
+          run_cli ls testdata/ext4.img / | tee ext4-ls.txt
+          moon run cmd/main --target js -- ls testdata/ext4.img / > ext4-ls-js.txt
+          diff ext4-ls.txt ext4-ls-js.txt
+          grep -q "hello.txt" ext4-ls.txt
+          grep -q "big.bin" ext4-ls.txt
+          grep -q "many" ext4-ls.txt
+          # 符号链接要标出来，但内容不被跟随
+          grep -q "link" ext4-ls.txt
+          run_cli cat testdata/ext4.img /hello.txt | grep -q "hello, moonfs"
+          run_cli cat testdata/ext4.img /link.txt | grep -q "target-of-link"
+          # 分配大小按 extent 覆盖的块算：300000 字节里 63 个块被占
+          run_cli stat testdata/ext4.img /big.bin | tee ext4-stat.txt
+          grep -q "allocated:  258048 B" ext4-stat.txt
+          run_cli stat testdata/ext4.img /unwritten.bin > ext4-stat-uninit.txt
+          grep -q "allocated:  40960 B" ext4-stat-uninit.txt
+          run_cli export testdata/ext4.img /big.bin ext4-big.bin
+          run_cli export testdata/ext4.img /unwritten.bin ext4-unwritten.bin
+          run_cli export testdata/ext4.img /sparse.bin ext4-sparse.bin
+          # htree 目录：线性扫描必须把 400 个条目全数出来
+          run_cli ls testdata/ext4.img /many | wc -l | tr -d " " | grep -qx 400
+          # 命名流在 ext4 上必须明确说不支持，而不是拿默认流冒充
+          run_cli streams testdata/ext4.img /hello.txt | grep -q "no named data streams"
+          python3 - <<'PY'
+          big = open("ext4-big.bin", "rb").read()
+          assert len(big) == 300000, f"big.bin length {len(big)}"
+          pattern = b"moonfs-ext4-fixture\n"
+          for i in range(300000):
+              want = 0 if 30 * 4096 <= i < 41 * 4096 else pattern[i % len(pattern)]
+              assert big[i] == want, f"big.bin differs at {i}"
+          assert open("ext4-unwritten.bin", "rb").read() == bytes(40000), "unwritten extent leaked data"
+          assert open("ext4-sparse.bin", "rb").read() == bytes(100000), "sparse file did not read back as zeros"
+          print("ext4 payloads verified through the shared CLI path")
+          PY
+
+      - name: Examples run on both filesystems
+        run: |
+          set -euo pipefail
+          timeout --signal=KILL 120 moon run examples/walk --target wasm-gc -- testdata/ext4.img | tee walk-ext4.txt
+          grep -q "/sub/nested.txt  100 B" walk-ext4.txt
+          grep -q "target-of-link" walk-ext4.txt
+          grep -q "link -> " walk-ext4.txt
+          moon run examples/walk --target js -- testdata/ext4.img > walk-ext4-js.txt
+          diff walk-ext4.txt walk-ext4-js.txt

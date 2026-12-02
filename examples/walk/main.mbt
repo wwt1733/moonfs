@@ -1,14 +1,15 @@
-///|
-/// 递归遍历一块 NTFS 镜像，打印整棵目录树。
-///
-/// 这是库 API 的最小完整用法：读镜像 → 定位卷 → 打开 MFT → 列目录 →
-/// 列命名流。全程不经过 CLI 的路径解析，三个后端跑的是同一份代码。
-///
-///   moon run examples/walk -- testdata/synth-ntfs.img
-///
-/// 示例刻意不跟随重解析点。链接的目标可能根本不在镜像里，跟过去等于
-/// 凭空造出一条镜像中并不存在的路径；能读到的是链接本身——tag 与目标
-/// 字符串，原样打印出来。
+// 递归遍历一块镜像，打印整棵目录树。
+//
+// 这是库 API 的最小完整用法：读镜像 → 探测卷 → 列目录 → 读命名流。全程
+// 不经过 CLI 的路径解析，三个后端跑的是同一份代码。探测走 `@vfs`，所以
+// 同一份示例对 NTFS 与 ext4 都成立——这正是加这一层的目的。
+//
+//   moon run examples/walk -- testdata/synth-ntfs.img
+//   moon run examples/walk -- testdata/ext4.img
+//
+// 示例刻意不跟随链接。目标可能根本不在镜像里，跟过去等于凭空造出一条
+// 镜像中并不存在的路径；能读到的是链接本身——类型与目标字符串，原样
+// 打印出来。
 
 ///|
 /// 递归深度上限。
@@ -18,87 +19,49 @@
 const MAX_DEPTH : Int32 = 32
 
 ///|
-fn try_volume(img : @block.Image, lba : Int64) -> @ntfs.Volume? {
-  let vol = @ntfs.Volume::open(img, lba) catch { _ => return None }
-  Some(vol)
-}
-
-///|
-/// 在镜像里找 NTFS 卷：先按分区表走，找不到再当裸卷试。
-///
-/// 两种形态都常见——整盘镜像带分区表，`dd` 出来的分区镜像是裸卷。同一个
-/// `Volume::open` 两条路都能开，区别只是起始扇区。
-fn find_volume(img : @block.Image) -> @ntfs.Volume? {
-  let parts = @partition.read(img) catch { _ => [] }
-  for part in parts {
-    match try_volume(img, part.start_lba) {
-      Some(vol) => return Some(vol)
-      None => ()
-    }
-  }
-  try_volume(img, 0L)
-}
-
-///|
-/// 打印一个文件的摘要：大小、标志、命名流。
-fn describe_file(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  entry : @ntfs.DirEntry,
-  path : String,
-) -> Unit {
+/// 文件名右侧的标记。顺序固定，保证跨后端逐字节一致。
+fn marks_of(entry : @vfs.Entry) -> String {
   let mut marks = ""
-  // 0x800 = COMPRESSED，0x4000 = ENCRYPTED，都是 $FILE_NAME 的标志位
-  if (entry.flags & 0x00000800L) != 0L {
+  if entry.compressed {
     marks = marks + " compressed"
   }
-  if (entry.flags & 0x00004000L) != 0L {
+  if entry.encrypted {
     marks = marks + " encrypted"
   }
-  let reparse = @ntfs.reparse_of(img, vol, mft, entry.record_number) catch {
-    _ => None
+  if entry.sparse {
+    marks = marks + " sparse"
   }
-  match reparse {
-    Some(rp) =>
-      marks = marks + " " + rp.kind + " -> " + rp.print_name + " (not followed)"
-    None => ()
+  if entry.link_target != "" {
+    let kind = if entry.reparse == "" { "link" } else { entry.reparse }
+    marks = marks + " " + kind + " -> " + entry.link_target + " (not followed)"
   }
-  println(path + "  " + entry.logical_size.to_string() + " B" + marks)
-  // 命名数据流与默认流平级，都读一遍才不会漏字节
-  let streams = @ntfs.list_streams(img, vol, mft, entry.record_number) catch {
-    _ => []
-  }
-  for stream in streams {
-    println("    :" + stream.name + "  " + stream.size.to_string() + " B")
-  }
+  marks
 }
 
 ///|
-fn walk(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  record : Int64,
-  prefix : String,
-  depth : Int32,
-) -> Unit raise @ntfs.NtfsError {
+fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Unit {
   if depth > MAX_DEPTH {
     println(prefix + "  ... (depth limit)")
     return
   }
-  let entries = @ntfs.list_directory(img, vol, mft, record)
-  for entry in entries {
-    // `.` 与 `..` 是真实存在的索引项，打印出来只是噪声
-    if entry.name == "." || entry.name == ".." {
-      continue
+  let entries = vol.list(prefix) catch {
+    err => {
+      println("walk stopped: " + @vfs.describe_error(err))
+      return
     }
+  }
+  for entry in entries {
     let path = prefix + "/" + entry.name
-    if entry.is_directory() {
+    if entry.directory {
       println(path + "/")
-      walk(img, vol, mft, entry.record_number, path, depth + 1)
+      walk(vol, path, depth + 1)
     } else {
-      describe_file(img, vol, mft, entry, path)
+      println(path + "  " + entry.size.to_string() + " B" + marks_of(entry))
+      // 命名数据流与默认流平级，都读一遍才不会漏字节
+      let streams : Array[@vfs.Stream] = vol.streams(path) catch { _ => [] }
+      for stream in streams {
+        println("    :" + stream.name + "  " + stream.size.to_string() + " B")
+      }
     }
   }
 }
@@ -126,27 +89,18 @@ fn main {
       return
     }
   }
-  let vol = match find_volume(img) {
-    Some(v) => v
-    None => {
-      println("no NTFS volume found in " + path)
-      return
-    }
+  let found = @vfs.detect(img)
+  if found.is_empty() {
+    println("no NTFS or ext4 volume found in " + path)
+    return
   }
-  let mft = @ntfs.Mft::open(img, vol) catch {
-    err => {
-      println("cannot open MFT: " + @ntfs.describe_error(err))
-      return
-    }
-  }
+  let vol = found[0]
   println(
     "/  (" +
-    (vol.size() / 1024L).to_string() +
-    " KiB, cluster " +
-    vol.cluster_size.to_string() +
-    " B)",
+    (vol.size_bytes() / 1024L).to_string() +
+    " KiB, " +
+    vol.kind() +
+    ")",
   )
-  walk(img, vol, mft, 5L, "", 0) catch {
-    err => println("walk stopped: " + @ntfs.describe_error(err))
-  }
+  walk(vol, "", 0)
 }
