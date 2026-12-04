@@ -27,6 +27,7 @@ fn bad_b64() -> String {
 }
 
 ///|
+#export_name("describe_b64")
 pub fn describe_b64(b64 : String) -> String {
   match decode_image(b64) {
     None => bad_b64()
@@ -35,6 +36,7 @@ pub fn describe_b64(b64 : String) -> String {
 }
 
 ///|
+#export_name("list_b64")
 pub fn list_b64(b64 : String, volume : Int32, path : String) -> String {
   match decode_image(b64) {
     None => bad_b64()
@@ -43,6 +45,7 @@ pub fn list_b64(b64 : String, volume : Int32, path : String) -> String {
 }
 
 ///|
+#export_name("read_b64")
 pub fn read_b64(
   b64 : String,
   volume : Int32,

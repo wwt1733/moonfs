@@ -3,11 +3,12 @@ import {
   "moonbitlang/core/encoding/base64",
 }
 
+pkgtype(kind: "foreign_library")
+
 options(
   supported_targets: "wasm-gc",
   link: {
     "wasm-gc": {
-      "exports": [ "describe_b64", "list_b64", "read_b64" ],
       "use-js-builtin-string": true,
     },
   },
