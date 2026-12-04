@@ -251,11 +251,21 @@ moon test --target wasm-gc
 
 ## 浏览器 demo
 
-**后端先说清楚**：`web/api` 只编译到 **JS 后端**（`supported_targets: "js"`）。原因是这个包用 `extern "js"` 把三个函数挂到 `globalThis` 上，而 `extern "js"` 在 wasm-gc 后端不被支持（`Error [4156]`）——wasm-gc 产物只有一个 `.wasm`，没有可以直接被页面加载的胶水层，要跑就得自己搭一层 JS ↔ wasm 的 ABI 桥接。**这不影响解析能力**：`src/*` 与 CLI 在 native / js / wasm-gc 三个后端都能编译、都能通过同一套测试，只有"浏览器加载方式"这一层是 js。
+**两个后端都在，页面默认用 wasm-gc。**
 
-`docs/demo/` 是个纯静态页面，没有服务端。`web/api` 只做三件事，把函数挂到 `globalThis` 上供页面调用：`moonfsDescribe`（探测卷 + 根目录）、`moonfsList`（列子目录）、`moonfsRead`（读文件头，文本或十六进制）。三个都是无状态的——每次调用都从字节重新解析，页面因此不会和解析器持有的中间状态产生分歧。
+| 包 | 后端 | 怎么暴露 | 产物 |
+| --- | --- | --- | --- |
+| `web/core` | 不限 | `pub fn describe` / `list` / `read` | — |
+| `web/wasm` | wasm-gc | `link.wasm-gc.exports` + `use-js-builtin-string` | `api.wasm`（67 KB） |
+| `web/api` | js | `extern "js"` 挂到 `globalThis` | `api.js` |
 
-- 产物：`bash tools/build_demo.sh`——编译 `web/api` 到 JS、拷进 `docs/demo/`、把两块示例镜像塞进 `samples.js`
+三个函数的实现只有一份（`web/core`），两个入口只差"字节怎么过边界"：js 直接收 `Uint8Array`，wasm-gc 里 `Bytes` 是 GC 堆数组、JS 构造不了，所以约定用 base64 字符串传，进去再解码。
+
+`moonfs.js` 负责选后端：先试 wasm-gc，浏览器不支持 js-string builtins 时退回 js，页面代码不用改。`selftest.html` 是不用人操作的自检页，CI 用 headless Chrome 打开它，断言输出里有 `"backend": "wasm-gc"` —— 也就是说"wasm-gc 入口可用"这件事在 CI 里是跑出来的，不是写在文档里的。
+
+`docs/demo/` 是个纯静态页面，没有服务端。页面只认三个函数：`moonfsDescribe`（探测卷 + 根目录）、`moonfsList`（列子目录）、`moonfsRead`（读文件头，文本或十六进制）。三个都是无状态的——每次调用都从字节重新解析，页面因此不会和解析器持有的中间状态产生分歧。
+
+- 产物：`bash tools/build_demo.sh`——编译两个后端（`api.wasm` + `api.js`）、拷进 `docs/demo/`、把两块示例镜像塞进 `samples.js`。CI 会在构建后比对 `git diff`，产物与源码不同步就红
 - 命令行复核：`node tools/demo_smoke.js` 用 node 跑**同一份** JS 产物，断言三块镜像的卷、目录与内容；CI 里连着跑，页面要是坏了构建就红
 
 ## 验证方式

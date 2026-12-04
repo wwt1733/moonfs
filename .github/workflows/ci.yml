@@ -51,6 +51,50 @@ jobs:
           moon build web/api --target js --release
           node tools/demo_smoke.js
 
+      - name: Browser entry on wasm-gc
+        run: |
+          set -euo pipefail
+          # 两个后端的产物必须与源码同步：重跑构建脚本后 git diff 必须为空，
+          # 否则线上页面用的还是旧的 wasm，而源码里看着一切正常。
+          bash tools/build_demo.sh > /dev/null
+          if ! git diff --quiet -- docs/demo/api.wasm docs/demo/api.js docs/demo/samples.js; then
+            echo "docs/demo 产物与源码不同步，请重跑 tools/build_demo.sh 并提交" >&2
+            git diff --stat -- docs/demo
+            exit 1
+          fi
+
+          # 导出段：三个入口都得在，不然页面拿到的是空壳
+          node -e '
+            const fs = require("fs");
+            const b = fs.readFileSync("_build/wasm-gc/release/build/web/wasm/wasm.wasm");
+            WebAssembly.compile(b).then((m) => {
+              const names = WebAssembly.Module.exports(m).map((e) => e.name);
+              for (const n of ["describe_b64", "list_b64", "read_b64"]) {
+                if (!names.includes(n)) { console.error("missing export: " + n); process.exit(1); }
+              }
+              console.log("wasm-gc " + b.length + " bytes, exports: " + names.join(","));
+            }).catch((e) => { console.error(e); process.exit(1); });
+          '
+
+          # 真实浏览器里跑一遍。CI 的 ubuntu 镜像自带 Chrome；自检页用的是
+          # 内置样本，不依赖 testdata/，所以和线上跑的是同一条路径。
+          python3 -m http.server 8765 > /dev/null 2>&1 &
+          server=$!
+          trap 'kill $server 2>/dev/null || true' EXIT
+          for _ in $(seq 1 40); do
+            curl -sf -o /dev/null http://127.0.0.1:8765/docs/demo/selftest.html && break
+            sleep 0.5
+          done
+          chrome_bin=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+          test -n "$chrome_bin"
+          timeout 90 "$chrome_bin" --headless=new --no-sandbox --disable-gpu \
+            --virtual-time-budget=15000 --dump-dom \
+            http://127.0.0.1:8765/docs/demo/selftest.html > wasm-dom.txt
+          grep -q '"backend": "wasm-gc"' wasm-dom.txt
+          grep -q 'compressed.txt' wasm-dom.txt
+          grep -q 'hello, moonfs' wasm-dom.txt
+          echo "browser entry verified on wasm-gc"
+
       - name: CLI smoke test
         run: |
           set -euo pipefail

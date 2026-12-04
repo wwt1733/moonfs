@@ -36,7 +36,7 @@ ext4 的解析代码是有的：一块 fixture 里覆盖洞、未初始化段、
 | CLI 走统一层 | `info` `partitions` `ls` `stat` `cat` `streams` `export` 对 ext4 与 NTFS 同样生效 | 已落地 |
 | 新子命令 `stat` | 逻辑大小、实际占用、类型、`record N` 或 `inode N`、压缩 / 稀疏 / 加密 / 链接标记；ext4 另给 `i_mode`（`0644 (-rw-r--r--)`），NTFS 不打印该行 | 已落地 |
 | `examples/walk` | 同一份示例走完 ext4 目录树，链接打印目标不跟随 | 已落地 |
-| 浏览器入口与 CLI 同源 | 删掉 demo 私有的 `Fs` 枚举与路径解析，改调 `@vfs`；该包编译到 **js 后端**（入口用 `extern "js"`，wasm-gc 不支持），解析库本身三后端都能编 | 已落地 |
+| 浏览器入口与 CLI 同源 | 删掉 demo 私有的 `Fs` 枚举与路径解析，改调 `@vfs`；`web/core` 一份实现，`web/wasm`（wasm-gc，`use-js-builtin-string`）与 `web/api`（js）两个入口，页面默认走 wasm-gc、不支持时退回 js | 已落地 |
 | CI 覆盖 ext4 | `info` / `ls` 跨 wasm-gc 与 js 逐行 diff；`export` 字节与生成器图案比对 | 已落地 |
 | `--volume <n>` | 按 `info` 的 `#` 号取卷，越界与非法值非零退出；接上此前所有消费者只取 `[0]` 留下的空档 | 已落地 |
 | GPT 混合镜像 fixture | `testdata/mixed-gpt.img` 由两块现成镜像拼接生成，多卷循环首次被执行 | 已落地 |
@@ -46,7 +46,7 @@ ext4 的解析代码是有的：一块 fixture 里覆盖洞、未初始化段、
 ## 四、三个使用场景
 
 1. **一块混合镜像一次看清**：GPT 上两个分区，一个 NTFS 一个 ext4。`moonfs info` 一次列出两个卷及各自几何；`ls` / `cat` / `stat` 用同一套参数、只换 `--volume <n>`，不必为不同分区的格式换工具。`testdata/mixed-gpt.img` 就是这块镜像：同一个 `/big.bin` 在 `#0` 是 1000 B（`record 7`）、在 `#1` 是 300000 B（`inode 13`），读错卷会读到另一个文件而不是报错，所以这条断言必须落到大小与底层标识上。
-2. **浏览器与命令行同源**：页面里能看到的目录，命令行里必然也在，反之亦然。0.3.0 的"网页能看 ext4、CLI 不能"正是两份实现分叉的实证；本期把这类分叉从结构上关掉。浏览器这一层编译到 js 后端，解析逻辑与 CLI 是同一份 `@vfs`，差异只在加载方式。
+2. **浏览器与命令行同源**：页面里能看到的目录，命令行里必然也在，反之亦然。0.3.0 的"网页能看 ext4、CLI 不能"正是两份实现分叉的实证；本期把这类分叉从结构上关掉。浏览器这一层有两个入口：`api.wasm`（wasm-gc，页面默认）与 `api.js`（js，浏览器不支持 js-string builtins 时退回），实现是同一份 `web/core`，差异只在字节怎么过边界。
 3. **CI 校验构建产物**：镜像构建完直接 `moonfs ls` / `moonfs stat` 读 ext4 根文件系统，断言没有多余调试文件、`/etc/shadow` 是 `0640 (rw-r-----)` 而不是默认的 `0644`，不起容器、不挂 loop 设备。权限位取自 `i_mode`，CI 里钉的是文件 `0644`、目录 `0755` 两个具体值。
 
 ## 五、本期明确不做
@@ -73,6 +73,7 @@ ext4 的解析代码是有的：一块 fixture 里覆盖洞、未初始化段、
 - **86 个用例在 wasm-gc 与 js 双后端全绿**，本期新增 8 个跨格式用例：同一组 `read` / `stat` / `list` 在两种文件系统上语义一致，差异只出现在该出现的地方。
 - **CI 的 ext4 步骤是真断言**：`info` / `ls` 跨后端逐行 diff；`export` 出来的字节与生成器写入的图案逐字节比对；htree 目录 400 条全数；`streams` 必须明确报不支持。
 - **混合镜像逐卷验到内容层**：`#0` 与 `#1` 的目录项互不出现对方的独有名字（`compressed.txt` 只在 NTFS、`unwritten.bin` 只在 ext4）；同一路径 `/big.bin` 在两个卷上分别断言 `1024 B` / `258048 B` 与 `record 7` / `inode 13`；`--volume 5` 与 `--volume abc` 必须非零退出，不能静默退回 `#0`。
+- **wasm-gc 入口在真浏览器里跑**：CI 用 headless Chrome 打开 `docs/demo/selftest.html`，断言输出含 `"backend": "wasm-gc"` 与读出的文件名，并且重跑构建脚本后 `git diff` 必须为空——产物与源码不同步就红。`Bytes` 在 wasm-gc 里是 GC 数组、JS 构造不了，所以过边界用 base64，进去再解码。
 - **二进制保真逐字节钉住**：`cat` 遇到含 NUL 或非法 UTF-8 的内容必须非零退出，且输出的是错误说明而不是文件内容；`cat --out` 与 `export` 对同一路径产出的字节用 `cmp` 比对，并把真实 Windows 元数据文件 `$AttrDef` 的 SHA-256 固定进 CI。14 字节的文本读出来必须还是 14 字节——`println` 会追加换行，所以末尾自带换行的要先去掉。
 - **反向验证**：把 ext4 的占用算法改成按 `size` 算，`big.bin` 与 `unwritten.bin` 两条 `allocated` 断言同时变红，单元测试精确失败（`300000 != 258048`）；让 ext4 的 `streams` 返回一个冒充的默认流，CI 那条 `grep -q "no named data streams"` 立刻变红。空测试比没测试更危险，所以每条断言都要求"故意改坏必须变红"。
 

@@ -1,0 +1,6 @@
+import {
+  "wwt1733/moonfs/src/binio",
+  "wwt1733/moonfs/src/block",
+  "wwt1733/moonfs/src/vfs",
+  "moonbitlang/core/encoding/utf8",
+}

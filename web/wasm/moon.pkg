@@ -1,0 +1,14 @@
+import {
+  "wwt1733/moonfs/web/core",
+  "moonbitlang/core/encoding/base64",
+}
+
+options(
+  supported_targets: "wasm-gc",
+  link: {
+    "wasm-gc": {
+      "exports": [ "describe_b64", "list_b64", "read_b64" ],
+      "use-js-builtin-string": true,
+    },
+  },
+)

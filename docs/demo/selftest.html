@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>moonfs 自检</title></head>
+<body>
+<pre id="out">running</pre>
+<script src="samples.js"></script>
+<script src="moonfs.js"></script>
+<script>
+// 页面自检：不需要用户操作，加载完就把三个出口跑一遍并打印结果。
+// CI 用 headless Chrome 打开这一页，断言输出里有 `"backend": "wasm-gc"`。
+// 用的是内置样本（samples.js），所以线上也能跑，不依赖 testdata/。
+(async function () {
+  const out = document.getElementById("out");
+  const say = (o) => { out.textContent = JSON.stringify(o, null, 2); };
+  try {
+    const backend = await globalThis.moonfsReady;
+    const b64 = window.SAMPLES.ntfs;
+    const bin = atob(b64);
+    const img = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) img[i] = bin.charCodeAt(i);
+
+    const d = JSON.parse(globalThis.moonfsDescribe(img));
+    const l = JSON.parse(globalThis.moonfsList(img, 0, "/"));
+    const r = JSON.parse(globalThis.moonfsRead(img, 0, "/hello.txt", 256));
+
+    say({
+      backend,
+      volumes: d.volumes.length,
+      fs: d.volumes.map((v) => v.fs),
+      list_ok: l.ok,
+      entries: l.entries.map((e) => e.n),
+      read_ok: r.ok,
+      read_kind: r.kind,
+      read_data: r.data,
+    });
+  } catch (e) {
+    say({ ok: false, error: String((e && e.message) || e) });
+  }
+})();
+</script>
+</body>
+</html>

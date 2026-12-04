@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
-# 生成 docs/demo 的两块产物：
-#   api.js      —— 编译器输出，页面直接当普通脚本加载（没有 import，双击也能跑）
+# 生成 docs/demo 的三块产物：
+#   api.wasm    —— wasm-gc 后端（页面默认用它）
+#   api.js      —— js 后端（浏览器不支持 js-string builtins 时的退路）
 #   samples.js  —— 内置示例镜像（NTFS 原样，ext4 gzip 后 base64）
+#
+# 两个后端是同一份 `web/core`，页面通过 moonfs.js 选后端，所以这里两个都要出。
+# api.js 是普通脚本（没有 import，双击也能跑）；api.wasm 由 moonfs.js 用
+# `WebAssembly.instantiate` 加载。
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 export PATH="$HOME/.moon/bin:$PATH"
+
+moon build web/wasm --target wasm-gc --release
+cp _build/wasm-gc/release/build/web/wasm/wasm.wasm docs/demo/api.wasm
 
 moon build web/api --target js --release
 cp _build/js/release/build/web/api/api.js docs/demo/api.js
@@ -15,7 +23,9 @@ python - <<'PY'
 import base64, gzip, io
 
 ntfs = base64.b64encode(open("testdata/synth-ntfs.img", "rb").read()).decode()
-ext4 = base64.b64encode(gzip.compress(open("testdata/ext4.img", "rb").read(), 9)).decode()
+# mtime=0：默认会写进当前时间，导致每次构建 samples.js 都不同，
+# CI 的"产物与源码同步"检查就每次都会红。
+ext4 = base64.b64encode(gzip.compress(open("testdata/ext4.img", "rb").read(), 9, mtime=0)).decode()
 with io.open("docs/demo/samples.js", "w", encoding="utf-8", newline="\n") as f:
     f.write("// 由 tools/build_demo.sh 生成，不要手改。\n")
     f.write("// ntfs 是原始字节的 base64；ext4gz 是 gzip 之后再做 base64（16 MiB 压到几十 KB）。\n")
