@@ -7,9 +7,5 @@ pkgtype(kind: "foreign_library")
 
 options(
   supported_targets: "wasm-gc",
-  link: {
-    "wasm-gc": {
-      "use-js-builtin-string": true,
-    },
-  },
+  link: { "wasm-gc": { "use-js-builtin-string": true } },
 )
