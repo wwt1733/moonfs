@@ -251,6 +251,8 @@ moon test --target wasm-gc
 
 ## 浏览器 demo
 
+**后端先说清楚**：`web/api` 只编译到 **JS 后端**（`supported_targets: "js"`）。原因是这个包用 `extern "js"` 把三个函数挂到 `globalThis` 上，而 `extern "js"` 在 wasm-gc 后端不被支持（`Error [4156]`）——wasm-gc 产物只有一个 `.wasm`，没有可以直接被页面加载的胶水层，要跑就得自己搭一层 JS ↔ wasm 的 ABI 桥接。**这不影响解析能力**：`src/*` 与 CLI 在 native / js / wasm-gc 三个后端都能编译、都能通过同一套测试，只有"浏览器加载方式"这一层是 js。
+
 `docs/demo/` 是个纯静态页面，没有服务端。`web/api` 只做三件事，把函数挂到 `globalThis` 上供页面调用：`moonfsDescribe`（探测卷 + 根目录）、`moonfsList`（列子目录）、`moonfsRead`（读文件头，文本或十六进制）。三个都是无状态的——每次调用都从字节重新解析，页面因此不会和解析器持有的中间状态产生分歧。
 
 - 产物：`bash tools/build_demo.sh`——编译 `web/api` 到 JS、拷进 `docs/demo/`、把两块示例镜像塞进 `samples.js`

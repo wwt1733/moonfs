@@ -30,6 +30,9 @@ fn usage() -> Unit {
   println("  moonfs export <image> <path> <out>  extract a file to disk")
   println("")
   println("  --volume <n> reads volume #n as printed by `info` (default 0)")
+  println(
+    "  --out <file>  (cat) write the bytes unchanged instead of printing them",
+  )
 }
 
 ///|
@@ -219,13 +222,14 @@ fn select_volume(img : @block.Image, wanted : Int32) -> @vfs.Volume? {
 }
 
 ///|
-/// 从参数里摘出 `--volume N`，返回剩下的参数与序号。
+/// 从参数里摘出 `--volume N` 与 `--out <path>`，返回剩下的参数。
 ///
 /// 做成前置扫描而不是每个子命令各解一遍：位置参数的数量本来就固定
 /// （路径、子路径、输出文件），flag 夹在中间也不会被当成路径。
-fn take_volume_flag(args : Array[String]) -> (Array[String], Int32) {
+fn take_flags(args : Array[String]) -> (Array[String], Int32, String) {
   let rest : Array[String] = []
   let mut wanted = 0
+  let mut out_path = ""
   let mut i = 0
   while i < args.length() {
     if args[i] == "--volume" {
@@ -240,10 +244,40 @@ fn take_volume_flag(args : Array[String]) -> (Array[String], Int32) {
         fail("--volume expects a number")
       }
     }
+    if args[i] == "--out" {
+      if i + 1 < args.length() {
+        out_path = args[i + 1]
+        i = i + 2
+        continue
+      } else {
+        fail("--out expects a path")
+      }
+    }
     rest.push(args[i])
     i = i + 1
   }
-  (rest, wanted)
+  (rest, wanted, out_path)
+}
+
+///|
+/// 这段字节能不能当文本显示：不能含 NUL，且必须是合法 UTF-8。
+///
+/// 两个条件都要。NUL 在 UTF-8 里是合法码点，但文本文件里不该出现；
+/// 只查 UTF-8 会让一张全零的磁盘页被当成"合法的空字符文本"打到终端上。
+fn is_displayable_text(data : Bytes) -> Bool {
+  for i in 0..<data.length() {
+    if data[i].to_int() == 0 {
+      return false
+    }
+  }
+  let mut result = true
+  let _ = @utf8.decode(data) catch {
+    _ => {
+      result = false
+      ""
+    }
+  }
+  result
 }
 
 ///|
@@ -445,7 +479,12 @@ fn cmd_stat(image_path : String, sub_path : String, wanted : Int32) -> Unit {
 }
 
 ///|
-fn cmd_cat(image_path : String, sub_path : String, wanted : Int32) -> Unit {
+fn cmd_cat(
+  image_path : String,
+  sub_path : String,
+  out_path : String,
+  wanted : Int32,
+) -> Unit {
   match read_image(image_path) {
     Err(message) => fail(message)
     Ok(img) =>
@@ -474,7 +513,39 @@ fn cmd_cat(image_path : String, sub_path : String, wanted : Int32) -> Unit {
               }
             }
           }
-          println(@utf8.decode_lossy(data))
+          if out_path != "" {
+            // 写文件这条路是字节保真的（与 export 同一实现）。终端不行：
+            // MoonBit 只有 `println`，它必然追加换行，而且非 UTF-8 字节
+            // 在转成 String 时会被替换成 U+FFFD。
+            @fs.write_bytes_to_file(out_path, data) catch {
+              _ => {
+                println("error: cannot write " + out_path)
+                return
+              }
+            }
+            println(
+              "wrote " + out_path + " (" + data.length().to_string() + " bytes)",
+            )
+            return
+          }
+          if !is_displayable_text(data) {
+            fail(
+              file_part +
+              " is not text (" +
+              data.length().to_string() +
+              " bytes, contains NUL or invalid UTF-8); use `cat --out <file>` or `export` to keep the bytes unchanged",
+            )
+            return
+          }
+          // 文本：末尾那个换行由 `println` 追加，所以原文自带一个时要先去掉，
+          // 否则管道里会多一个字节。
+          let text = @utf8.decode_lossy(data)
+          let body = if text.has_suffix("\n") {
+            text[:text.length() - 1].to_owned()
+          } else {
+            text
+          }
+          println(body)
         }
       }
   }
@@ -566,7 +637,7 @@ fn main {
   // 不同后端对 argv 的处理不一样：js 下 `process.argv` 会把解释器与脚本
   // 路径都带进来，wasm-gc 下只有程序名。所以要找子命令本身，而不是假定
   // 它固定在 args[1]——否则同一份源码在 js 上第一条命令就报 unknown。
-  let (args, wanted) = take_volume_flag(@env.args())
+  let (args, wanted, out_path) = take_flags(@env.args())
   let mut start = 0
   let mut found = false
   while start < args.length() {
@@ -601,7 +672,7 @@ fn main {
     }
     "cat" =>
       if args.length() > start + 2 {
-        cmd_cat(path, args[start + 2], wanted)
+        cmd_cat(path, args[start + 2], out_path, wanted)
       } else {
         usage()
       }

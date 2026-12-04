@@ -61,6 +61,41 @@ jobs:
           grep -q "partitions: 1" mbr.txt
           grep -q "volumes:    0 (no NTFS or ext4 volume found)" mbr.txt
 
+      - name: Binary fidelity through the CLI
+        run: |
+          set -euo pipefail
+          run_cli() {
+            echo "--- moonfs $* ---" >&2
+            timeout --signal=KILL 120 moon run cmd/main --target wasm-gc -- "$@"
+          }
+          # `cat` 是文本查看器。十一月验收退回的正是这里：当时它对一个
+          # 2560 字节的二进制输出 2683 字节、改掉 566 个、退出码还是 0。
+          # 现在必须拒绝，而且拒绝时不往 stdout 写数据。
+          if run_cli cat testdata/win-ntfs.img '/$AttrDef' > cat-bin.out 2>/dev/null; then
+            echo "cat accepted binary content it cannot reproduce" >&2
+            exit 1
+          fi
+          # wasm-gc 后端的 `eprintln` 会回退到 stdout，所以错误信息只能走
+          # stdout。这里能断言的是它输出的是错误说明、不是文件内容。
+          grep -q "is not text" cat-bin.out
+          if [ "$(wc -c < cat-bin.out | tr -d ' ')" -gt 200 ]; then
+            echo "cat dumped the file before refusing" >&2
+            exit 1
+          fi
+
+          # 保真路径：--out 与 export 必须给出同一份字节
+          run_cli cat testdata/win-ntfs.img '/$AttrDef' --out cat-attrdef.bin
+          run_cli export testdata/win-ntfs.img '/$AttrDef' exp-attrdef.bin
+          cmp cat-attrdef.bin exp-attrdef.bin
+          # 真实 Windows 元数据文件的哈希钉死，不是"长度对了就算过"
+          echo "d7de5b1b2f79f45f235ceb1adbc46908ed64eae174eb90ed66aefe5f25165da3  cat-attrdef.bin" | sha256sum -c -
+
+          # 文本不多字节：14 字节的文件读出来还是 14 字节
+          run_cli cat testdata/ext4.img /hello.txt > cat-hello.txt
+          test "$(wc -c < cat-hello.txt | tr -d ' ')" = "14"
+          printf 'hello, moonfs\n' > expect-hello.txt
+          cmp cat-hello.txt expect-hello.txt
+
       - name: End-to-end on the generated NTFS image
         run: |
           set -euo pipefail
