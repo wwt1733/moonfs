@@ -19,7 +19,7 @@ git clone https://github.com/wwt1733/moonfs
 cd moonfs && moon test
 ```
 
-> 命名空间 `wwt1733` 对应 GitHub 账户，仓库当前版本 0.4.0；发布到 mooncakes 之前，`moon add` 拿到的仍是 0.3.0（ext4 只有库 API）。
+> 命名空间 `wwt1733` 对应 GitHub 账户，当前版本 0.4.0，已发布到 mooncakes（2026-12-05）。
 
 ## 为什么需要它
 
@@ -75,7 +75,7 @@ CLI、`examples/walk` 与浏览器 demo 都只调 `@vfs`，因此 ext4 与 NTFS 
 - **新增 GPT 混合镜像 fixture**：`testdata/mixed-gpt.img`（16.4 MiB，压缩后 27 KiB），一个 NTFS 分区 + 一个 ext4 分区，由 `tools/make_mixed_image.py` 拼接两块现成镜像生成，不需要 `mke2fs`。同一个 `/big.bin` 在 `#0` 是 1000 B（`record 7`）、在 `#1` 是 300000 B（`inode 13`），这一对数字同时证明卷基址被算进了偏移。
 - **CI 覆盖两种文件系统**：ext4 的 `info` / `ls` 在 wasm-gc 与 js 下逐行 `diff`，`export` 出来的字节与生成器写入的图案逐字节比对，htree 目录 400 个条目全数；混合镜像上逐卷核对到内容层，越界卷号与非法值必须非零退出。
 
-这一版随本次提交发布到 mooncakes；在它上线之前，`moon add wwt1733/moonfs` 仍然拿到 0.3.0。
+0.4.0 已发布到 mooncakes：`moon add wwt1733/moonfs` 拿到的是带 `src/vfs`、`web/core`、`web/wasm` 的这一版。
 
 ## 支持矩阵
 
