@@ -5,7 +5,7 @@
 // （`String` 在 `use-js-builtin-string` 下就是 JS 的 String，零拷贝）。
 // 解出来的字节交给 `@core`，与 js 入口是同一份实现。
 //
-// 页面侧（`tools/wasm_loader.js`）负责编码与实例化：
+// 页面侧（`docs/demo/moonfs.js`）负责编码与实例化：
 //
 //     const bytes = await fetch(url).then(r => r.arrayBuffer());
 //     const b64 = btoa(String.fromCharCode(...new Uint8Array(bytes)));

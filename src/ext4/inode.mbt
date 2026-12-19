@@ -75,6 +75,11 @@ pub fn Inode::uses_extents(self : Inode) -> Bool {
 }
 
 ///|
+pub fn Inode::is_encrypted(self : Inode) -> Bool {
+  (self.flags & INODE_FLAG_ENCRYPT) != 0L
+}
+
+///|
 /// 读一个 inode。
 ///
 /// 定位链条是：inode 号 → 块组 → 该组的 inode 表起始块 → 组内槽位 ×
@@ -192,10 +197,10 @@ pub fn parse_inode(raw : Bytes, number : Int64) -> Inode raise Ext4Error {
 ///|
 /// 读 inode 的内容前先挡掉本库不支持的两类。
 ///
-/// 加密要用户密钥，物理不可行；inline data 把小文件塞在 `i_block` 里，
-/// 走的是另一条读取路径。两者都明确报错，而不是返回错位的字节。
+/// 本库没有 fscrypt 解密接口。inline data 把小文件放在 `i_block` 内，
+/// 需要不同的读取路径。这两种情形都返回具体原因。
 pub fn check_readable_inode(inode : Inode) -> Unit raise Ext4Error {
-  if (inode.flags & INODE_FLAG_ENCRYPT) != 0L {
+  if inode.is_encrypted() {
     raise UnsupportedFeature(feature="fscrypt-encrypted inode")
   }
   if (inode.flags & INODE_FLAG_INLINE_DATA) != 0L {

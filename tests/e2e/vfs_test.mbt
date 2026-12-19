@@ -95,6 +95,13 @@ test "vfs：一块 GPT 上两个分区，两种文件系统各读各的" {
   // 起点来自 GPT 分区项，不是 0——卷基址必须是 start_lba × 扇区大小
   assert_eq(found[0].start_lba, 40L)
   assert_eq(found[1].start_lba, 85L)
+  let scan = @vfs.scan(img)
+  assert_eq(scan.volume(0).stat("/big.bin").size, 1000L)
+  assert_eq(scan.volume(0).stat("/big.bin").reference, "record 7")
+  assert_eq(scan.volume(1).stat("/big.bin").size, 300000L)
+  assert_eq(scan.volume(1).stat("/big.bin").reference, "inode 13")
+  assert_eq(scan.partition_index(scan.volume(1)), Some(1))
+  assert_true(scan.issues.is_empty())
   // ext4 搬进分区后几何不变，说明块号换算没把基址算进去两次
   assert_eq(found[1].size_bytes(), 16777216L)
   assert_eq(
@@ -201,6 +208,9 @@ test "vfs：只有分区表、没有可识别卷时返回空而不是乱猜" {
   }
   let found = @vfs.detect(img)
   assert_eq(found.length(), 0)
+  // 合成镜像保留了 NTFS 卷头，但没有可读的 MFT。
+  let result = Ok(@vfs.open(img)) catch { err => Err(err) }
+  assert_true(result is Err(Corrupt(_)))
 }
 
 ///|
@@ -287,6 +297,7 @@ test "vfs：ext4 的分配大小按 extent 覆盖的块算" {
   }
   assert_eq(big.size, 300000L)
   assert_eq(big.allocated, 258048L)
+  assert_true(big.sparse)
   // unwritten.bin 内容读出来全是零，但那 10 个块确实在磁盘上被占着。
   // 两件事都要对：内容为零，占用不为零。
   let uninit = vol.stat("/unwritten.bin") catch {
@@ -297,6 +308,7 @@ test "vfs：ext4 的分配大小按 extent 覆盖的块算" {
   }
   assert_eq(uninit.size, 40000L)
   assert_eq(uninit.allocated, 40960L)
+  assert_true(!uninit.sparse)
   // 全空洞文件一个块都没占
   let sparse = vol.stat("/sparse.bin") catch {
     _ => {
@@ -305,6 +317,11 @@ test "vfs：ext4 的分配大小按 extent 覆盖的块算" {
     }
   }
   assert_eq(sparse.allocated, 0L)
+  assert_true(sparse.sparse)
+  let root = vol.list("/")
+  assert_true(vfs_entry_named(root, "sparse.bin").unwrap().sparse)
+  assert_true(vfs_entry_named(root, "big.bin").unwrap().sparse)
+  assert_true(!vfs_entry_named(root, "unwritten.bin").unwrap().sparse)
 }
 
 ///|
@@ -330,6 +347,9 @@ test "vfs：命名流只在 NTFS 上存在，ext4 返回空表而不报错" {
     }
   }
   assert_eq(none.length(), 0)
+  let missing = Ok(ext4_vol.streams("/missing")) catch { err => Err(err) }
+  assert_true(missing is Err(NotFound(_)))
+  assert_true(!ext4_vol.supports_streams())
 
   let ntfs_img = match load_for_vfs("synth-ntfs.img") {
     Some(v) => v
@@ -354,6 +374,12 @@ test "vfs：命名流只在 NTFS 上存在，ext4 返回空表而不报错" {
   assert_eq(streams.length(), 1)
   assert_eq(streams[0].name, "meta")
   assert_eq(streams[0].size, 9L)
+  assert_true(ntfs_vol.supports_streams())
+  assert_eq(ntfs_vol.read_spec("/hello.txt:meta"), b"ads:meta\n")
+  let unknown = Ok(ntfs_vol.read_spec("/hello.txt:missing")) catch {
+    err => Err(err)
+  }
+  assert_true(unknown is Err(NotFound(_)))
   // 默认流不受命名流影响，仍然是 14 字节
   let body = ntfs_vol.read("/hello.txt") catch {
     _ => {

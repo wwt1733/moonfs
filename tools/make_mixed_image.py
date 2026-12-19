@@ -38,6 +38,7 @@ def gpt_header(
     first_usable: int,
     last_usable: int,
     disk_guid: uuid.UUID,
+    entries_lba: int,
     entries_crc: int,
 ) -> bytes:
     """92 字节的 GPT 头，CRC 覆盖前 92 字节、校验和字段按 0 计算。"""
@@ -51,7 +52,7 @@ def gpt_header(
     head += struct.pack("<Q", first_usable)
     head += struct.pack("<Q", last_usable)
     head += disk_guid.bytes_le
-    head += struct.pack("<Q", 2)  # entries start at LBA 2
+    head += struct.pack("<Q", entries_lba)
     head += struct.pack("<I", ENTRY_COUNT)
     head += struct.pack("<I", ENTRY_SIZE)
     head += struct.pack("<I", entries_crc)
@@ -108,13 +109,13 @@ def main() -> int:
     pmbr[510:512] = b"\x55\xAA"
     image[0:SECTOR] = pmbr
 
-    primary = gpt_header(1, total_sectors - 1, 34, last_usable, disk_guid, entries_crc)
+    primary = gpt_header(1, total_sectors - 1, 34, last_usable, disk_guid, 2, entries_crc)
     image[1 * SECTOR : 1 * SECTOR + len(primary)] = primary
     image[2 * SECTOR : 2 * SECTOR + len(entries)] = entries
 
-    # 备份 GPT：头里的 my_lba / alternate_lba 互换，分区项数组原样
+    # 备份头指向盘尾自己的分区项数组。位置也在头的 CRC 覆盖范围内。
     backup_entries_lba = total_sectors - 1 - ENTRIES_SECTORS
-    backup = gpt_header(total_sectors - 1, 1, 34, last_usable, disk_guid, entries_crc)
+    backup = gpt_header(total_sectors - 1, 1, 34, last_usable, disk_guid, backup_entries_lba, entries_crc)
     image[(total_sectors - 1) * SECTOR : (total_sectors - 1) * SECTOR + len(backup)] = backup
     image[backup_entries_lba * SECTOR : backup_entries_lba * SECTOR + len(entries)] = entries
 

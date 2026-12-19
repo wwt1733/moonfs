@@ -9,24 +9,30 @@
   // 相对本脚本而不是相对页面：页面被放到别的路径下（比如嵌进一篇文章）
   // 时，用页面路径去 fetch 会 404。
   const SELF = (document.currentScript && document.currentScript.src) || location.href;
-  const WASM_URL = new URL("api.wasm", SELF).href;
-  const JS_URL = new URL("api.js", SELF).href;
+  // 发布时同步切换解析器与页面，避免浏览器复用旧版本接口。
+  function asset(name) {
+    const url = new URL(name, SELF);
+    const version = new URL(SELF).searchParams.get("v");
+    if (version) url.searchParams.set("v", version);
+    return url.href;
+  }
+  const WASM_URL = asset("api.wasm");
+  const JS_URL = asset("api.js");
 
   // 同一张镜像会被 describe / list / read 调很多次，每次重新编码 16 MB
   // 是纯浪费；以数组对象本身为键缓存。
-  let cachedBytes = null;
-  let cachedB64 = "";
+  const encodings = new WeakMap();
 
   function toBase64(bytes) {
-    if (cachedBytes === bytes && cachedB64) return cachedB64;
+    if (encodings.has(bytes)) return encodings.get(bytes);
     let s = "";
     const chunk = 0x8000; // 一次展开 32K 个码元，再大就爆调用栈
     for (let i = 0; i < bytes.length; i += chunk) {
       s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
     }
-    cachedBytes = bytes;
-    cachedB64 = btoa(s);
-    return cachedB64;
+    const encoded = btoa(s);
+    encodings.set(bytes, encoded);
+    return encoded;
   }
 
   async function tryWasm() {
@@ -64,15 +70,18 @@
 
   async function tryJs() {
     await loadScript(JS_URL);
-    if (typeof globalThis.moonfsDescribe !== "function") {
-      throw new Error("api.js 没有挂上 moonfsDescribe");
+    // 保存原函数。下面会重新绑定全局名字，延迟查找会调用包装器自身。
+    const { moonfsDescribe: describe, moonfsList: list, moonfsRead: read } = globalThis;
+    if (![describe, list, read].every((fn) => typeof fn === "function")) {
+      throw new Error("api.js 未提供完整的读卷接口");
     }
-    return {
-      backend: "js",
-      describe: (b) => globalThis.moonfsDescribe(b),
-      list: (b, vol, path) => globalThis.moonfsList(b, vol, path),
-      read: (b, vol, path, max) => globalThis.moonfsRead(b, vol, path, max),
-    };
+    return { backend: "js", describe, list, read };
+  }
+
+  // 在 WebAssembly 转换为 i32 前校验。否则 2^32、NaN 或小数可能变成卷 0。
+  const badVolume = JSON.stringify({ ok: false, error: "invalid volume number" });
+  function validVolume(n) {
+    return Number.isInteger(n) && n >= 0 && n <= 0x7fffffff;
   }
 
   globalThis.moonfsReady = (async () => {
@@ -85,8 +94,14 @@
     }
     globalThis.moonfsBackend = api.backend;
     globalThis.moonfsDescribe = api.describe;
-    globalThis.moonfsList = api.list;
-    globalThis.moonfsRead = api.read;
+    globalThis.moonfsList = (bytes, volume, path) =>
+      validVolume(volume) ? api.list(bytes, volume, path) : badVolume;
+    globalThis.moonfsRead = (bytes, volume, path, max = 0) => {
+      if (!validVolume(volume)) return badVolume;
+      if (!Number.isInteger(max)) return JSON.stringify({ ok: false, error: "invalid preview length" });
+      // 预览上限及非正值的默认长度由 web/core 统一决定。
+      return api.read(bytes, volume, path, Math.min(0x7fffffff, Math.max(0, max)));
+    };
     return api.backend;
   })();
 })();

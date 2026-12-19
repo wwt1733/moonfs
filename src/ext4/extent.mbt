@@ -13,7 +13,7 @@ pub(all) struct ExtentRun {
   logical : Int64
   /// 连续块数。
   length : Int64
-  /// 起始物理块号。未初始化段没有真实落盘位置，这里是 0。
+  /// 起始物理块号。未初始化段也有已分配的物理位置，读取时只返回零。
   physical : Int64
   /// 未初始化：逻辑上占位、内容按零读。
   ///
@@ -38,6 +38,46 @@ pub fn extent_runs(
   let runs : Array[ExtentRun] = []
   walk_extent_node(img, sb, inode.block, 0L, runs)
   runs
+}
+
+///|
+/// 返回数据块占用字节数及文件逻辑范围内是否存在洞。
+/// 未写入的预分配段也覆盖逻辑块，EOF 之后的分配不能抵消文件内部的洞。
+pub fn inode_usage(
+  img : @block.Image,
+  sb : Superblock,
+  inode : Inode,
+) -> (Int64, Bool) raise Ext4Error {
+  let fast_link = inode.is_symlink() && inode.size <= 60L
+  let special = !inode.is_regular() &&
+    !inode.is_directory() &&
+    !inode.is_symlink()
+  if !inode.uses_extents() && (fast_link || special) {
+    return (0L, false)
+  }
+  if inode.size < 0L {
+    raise Corrupt(reason="negative inode size")
+  }
+  let block = sb.block_size.to_int64()
+  let needed = if inode.size == 0L {
+    0L
+  } else {
+    (inode.size - 1L) / block + 1L
+  }
+  let mut blocks = 0L
+  let mut end = 0L
+  let mut hole = false
+  for run in extent_runs(img, sb, inode) {
+    if run.logical < end {
+      raise Corrupt(reason="overlapping or unordered extents")
+    }
+    if end < needed && run.logical > end {
+      hole = true
+    }
+    blocks = blocks + run.length
+    end = run.logical + run.length
+  }
+  (blocks * block, inode.is_regular() && (hole || end < needed))
 }
 
 ///|

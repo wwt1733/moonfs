@@ -10,27 +10,63 @@ pub fn read_attribute_data(
   attr : Attribute,
   path : String,
 ) -> Bytes raise NtfsError {
+  read_attribute_prefix(img, vol, attr, path, attr.data_size)
+}
+
+///|
+fn read_attribute_prefix(
+  img : @block.Image,
+  vol : Volume,
+  attr : Attribute,
+  path : String,
+  limit : Int64,
+) -> Bytes raise NtfsError {
   if attr.is_encrypted() {
     raise Encrypted(path~)
   }
+  if limit < 0L || attr.data_size < 0L {
+    raise Corrupt(reason="negative attribute size or read limit")
+  }
+  let count = if limit < attr.data_size { limit } else { attr.data_size }
   if !attr.non_resident {
-    return attr.value
+    if count >= attr.value.length().to_int64() {
+      return attr.value
+    }
+    return attr.value[:count.to_int()].to_owned()
   }
-  if attr.data_size <= 0L {
-    return Default::default()
+  read_nonresident(img, vol, attr, count, compressed=attr.is_compressed())
+}
+
+///|
+/// FileSize 是文件长度，ValidDataLength 是最后一个已初始化字节之后的位置。
+/// 统一在此处理默认流、命名流、压缩流的零尾部，不读取后续未初始化的簇。
+fn read_nonresident(
+  img : @block.Image,
+  vol : Volume,
+  attr : Attribute,
+  count : Int64,
+  compressed~ : Bool,
+) -> Bytes raise NtfsError {
+  if count < 0L || count > 0x7FFFFFFFL || attr.initialized_size < 0L {
+    raise Corrupt(reason="invalid stream length or in-memory read too large")
   }
-  let runs = runlist_of(attr)
-  if attr.is_compressed() {
-    read_compressed(img, vol, attr, runs)
+  let valid = if attr.initialized_size < count {
+    attr.initialized_size
   } else {
-    read_from_runs(
-      img,
-      vol.base_offset,
-      vol.cluster_size,
-      runs,
-      0L,
-      attr.data_size,
-    )
+    count
+  }
+  if valid == 0L {
+    return Bytes::make(count.to_int(), Byte::default())
+  }
+  let data = if compressed {
+    decompress_prefix(img, vol, attr, valid)
+  } else {
+    read_from_runs(img, vol.base_offset, vol.cluster_size, attr.runs, 0L, valid)
+  }
+  if valid == count {
+    data
+  } else {
+    data + Bytes::make((count - valid).to_int(), Byte::default())
   }
 }
 
@@ -57,11 +93,7 @@ pub fn stat_record(
   mft : Mft,
   number : Int64,
 ) -> FileInfo raise NtfsError {
-  let raw = mft.read_record(img, number)
-  let label = "MFT record " + number.to_string()
-  let fixed = apply_fixup(raw, vol.bytes_per_sector, label)
-  let header = parse_record(fixed)
-  let attrs = load_attributes(img, vol, mft, number)
+  let (header, attrs) = load_record(img, vol, mft, number)
   match find_named_attribute(attrs, ATTR_DATA, "") {
     Some(attr) => {
       // 物理占用按 runlist 里非稀疏簇的合计算，而不是读属性头 0x28。
@@ -108,12 +140,40 @@ pub fn read_file(
   mft : Mft,
   number : Int64,
 ) -> Bytes raise NtfsError {
-  let label = "MFT record " + number.to_string()
   let attrs = load_attributes(img, vol, mft, number)
+  read_default(img, vol, attrs, number, 0x7FFFFFFFFFFFFFFFL).0
+}
+
+///|
+/// 按逻辑文件读取前缀并报告原始大小。目录只能通过目录接口访问。
+pub fn read_file_prefix(
+  img : @block.Image,
+  vol : Volume,
+  mft : Mft,
+  number : Int64,
+  limit : Int64,
+) -> (Bytes, Int64) raise NtfsError {
+  let (header, attrs) = load_record(img, vol, mft, number)
+  if header.is_directory() {
+    raise WrongType(
+      reason="MFT record " + number.to_string() + " is a directory",
+    )
+  }
+  read_default(img, vol, attrs, number, limit)
+}
+
+///|
+fn read_default(
+  img : @block.Image,
+  vol : Volume,
+  attrs : Array[Attribute],
+  number : Int64,
+  limit : Int64,
+) -> (Bytes, Int64) raise NtfsError {
+  let label = "MFT record " + number.to_string()
   match find_named_attribute(attrs, ATTR_DATA, "") {
-    Some(attr) => read_attribute_data(img, vol, attr, label)
-    // 没有默认数据流时，可能是目录，也可能是重解析点。后者不能当成空
-    // 文件返回：调用方会以为"文件就是空的"，而实际它是个指向别处的链接。
+    Some(attr) =>
+      (read_attribute_prefix(img, vol, attr, label, limit), attr.data_size)
     None =>
       match find_attribute(attrs, ATTR_REPARSE_POINT) {
         Some(rp_attr) => {
@@ -121,7 +181,7 @@ pub fn read_file(
           let rp = parse_reparse_point(value)
           raise Reparse(kind=rp.kind, target=rp.print_name)
         }
-        None => Default::default()
+        None => (b"", 0L)
       }
   }
 }

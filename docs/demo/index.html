@@ -172,8 +172,8 @@
 </head>
 <body>
 <header>
-  <h1>moonfs</h1>
-  <span class="tag">在浏览器里读 NTFS / ext4 磁盘镜像 · 纯 MoonBit，无服务器</span>
+  <h1>moonfs 0.4.1</h1>
+  <span class="tag">在浏览器里读 NTFS / ext4 磁盘镜像 · MoonBit 解析核心</span>
   <span class="spacer"></span>
   <a href="https://github.com/wwt1733/moonfs" target="_blank" rel="noreferrer">GitHub ↗</a>
 </header>
@@ -182,13 +182,14 @@
   <div id="landing">
     <div id="drop">
       <h2>把磁盘镜像拖进来</h2>
-      <p>裸卷、MBR、GPT 都行。文件不上传——解析全在这个页面里完成。</p>
+      <p>支持裸卷、MBR 和 GPT 镜像。文件仅在本机解析，不会上传。</p>
       <div class="row">
         <button class="primary" id="pick">选择镜像…</button>
-        <button id="s-ntfs">看 NTFS 示例（22 KB）</button>
-        <button id="s-ext4">看 ext4 示例（16 MB，压缩传输）</button>
+        <button id="s-ntfs">看 NTFS 示例（22 KiB）</button>
+        <button id="s-ext4">看 ext4 示例（16 MiB，压缩传输）</button>
       </div>
-      <div class="hint">支持 .img / .dd / .vhd 的裸字节内容；支持 NTFS 3.1 与 ext4（extents / htree 目录）</div>
+      <div class="hint">请选择含 NTFS 3.1 或 ext4 的原始镜像。镜像会完整载入内存。</div>
+      <div id="load-error" role="alert" class="err" hidden></div>
       <input type="file" id="file" hidden>
     </div>
   </div>
@@ -219,12 +220,12 @@
   <span id="stat"></span>
 </footer>
 
-<script src="samples.js"></script>
-<script src="moonfs.js"></script>
+<script src="samples.js?v=0.4.1"></script>
+<script src="moonfs.js?v=0.4.1"></script>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
-  const state = { bytes: null, vols: [], vol: 0, sel: null };
+  const state = { bytes: null, vols: [], vol: 0 };
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -241,21 +242,21 @@
     return (n / 1073741824).toFixed(2) + " GiB";
   }
 
-  function apiReady() {
-    return typeof globalThis.moonfsDescribe === "function";
-  }
-
   function fail(msg) {
+    if (!$("work").classList.contains("on")) {
+      $("load-error").textContent = msg;
+      $("load-error").hidden = false;
+      return;
+    }
     $("preview").innerHTML = "";
     $("preview").appendChild(el("div", "err", msg));
   }
 
   // ---- 打开镜像 ----
-  function open(bytes, label) {
-    if (!apiReady()) {
-      fail("解析器还没就绪（首次加载要几百毫秒）。稍等一下再点，或刷新页面；直接双击打开时请把 wasm / js 放在同一目录。");
-      return;
-    }
+  async function open(bytes, label) {
+    try { await globalThis.moonfsReady; }
+    catch (e) { fail("解析器加载失败，" + e.message); return; }
+    $("load-error").hidden = true;
     state.bytes = bytes;
     $("landing").style.display = "none";
     $("work").classList.add("on");
@@ -279,12 +280,13 @@
       return;
     }
     state.vols = d.volumes;
+    if (d.warnings.length) $("stat").textContent += " · " + d.warnings.join(" · ");
     state.vol = 0;
     const sel = $("vol");
     sel.innerHTML = "";
-    d.volumes.forEach((v, i) => {
-      const o = el("option", null, "#" + i + " " + v.fs.toUpperCase());
-      o.value = String(i);
+    d.volumes.forEach((v) => {
+      const o = el("option", null, "#" + v.i + " " + v.fs.toUpperCase());
+      o.value = String(v.i);
       sel.appendChild(o);
     });
     sel.style.display = d.volumes.length > 1 ? "" : "none";
@@ -297,9 +299,11 @@
     const v = state.vols[state.vol];
     $("tree").innerHTML = "";
     $("p-path").textContent = "/";
-    $("p-kind").textContent = v.label;
+    $("p-kind").textContent = v.label + (v.partition == null ? "" : " · 分区 " + v.partition + " · LBA " + v.start);
     $("p-meta").textContent = "";
     $("preview").innerHTML = "";
+    if (v.root_error) { fail(v.root_error); return; }
+    if (v.note) $("preview").appendChild(el("div", "err", v.note));
     $("preview").appendChild(el("div", "empty", "左边点一个文件"));
     const box = el("div");
     $("tree").appendChild(box);
@@ -331,6 +335,7 @@
   function toggleDir(node, caret, path, depth) {
     if (node._open) {
       node._open = false;
+      node.setAttribute("aria-expanded", "false");
       caret.textContent = "▸";
       if (node._kids) node._kids.remove();
       node._kids = null;
@@ -349,6 +354,7 @@
     node.after(kids);
     node._kids = kids;
     node._open = true;
+    node.setAttribute("aria-expanded", "true");
     caret.textContent = "▾";
   }
 
@@ -414,11 +420,23 @@
   function loadFile(f) {
     const r = new FileReader();
     r.onload = () => open(new Uint8Array(r.result), f.name);
+    r.onerror = () => fail("无法读取所选文件");
     r.readAsArrayBuffer(f);
   }
 
   $("close").onclick = () => {
     state.bytes = null;
+    state.vols = [];
+    state.vol = 0;
+    $("vol-label").textContent = "卷";
+    $("vol").style.display = "none";
+    $("p-path").textContent = "/";
+    $("p-kind").textContent = "";
+    $("p-meta").textContent = "";
+    $("tree").replaceChildren();
+    $("preview").replaceChildren();
+    $("vol").replaceChildren();
+    $("file").value = "";
     $("work").classList.remove("on");
     $("landing").style.display = "";
     $("stat").textContent = "";
@@ -443,29 +461,26 @@
       fail("这个浏览器不支持 DecompressionStream，请直接拖入 testdata/ext4.img");
       return;
     }
-    const gz = fromBase64(window.SAMPLES.ext4gz);
-    const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
-    const buf = await new Response(stream).arrayBuffer();
-    open(new Uint8Array(buf), "ext4.img");
+    try {
+      const gz = fromBase64(window.SAMPLES.ext4gz);
+      const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
+      const buf = await new Response(stream).arrayBuffer();
+      await open(new Uint8Array(buf), "ext4.img");
+    } catch (e) {
+      fail("无法打开 ext4 示例，" + e.message);
+    }
   };
 
-  // #ntfs / #ext4 直接进示例，方便分享与截图
-  const hash = location.hash.replace("#", "");
-  if (hash === "ntfs") setTimeout(() => $("s-ntfs").click(), 0);
-  if (hash === "ext4") setTimeout(() => $("s-ext4").click(), 0);
-})();
-
-// 后端加载完再更新页脚，让读者知道解析器实际跑在哪个后端上。
-globalThis.moonfsReady
-  .then(function (backend) {
-    $("engine").textContent =
-      backend === "wasm-gc"
-        ? "解析器编译成 Wasm (GC)，在本地跑；镜像不出浏览器。"
-        : "解析器编译成 JS，在本地跑；镜像不出浏览器。";
-  })
-  .catch(function (e) {
-    $("engine").textContent = "解析器加载失败：" + e.message;
+  // 打开分享链接和手动选择文件都等待同一个加载结果。
+  globalThis.moonfsReady.then((backend) => {
+    $("engine").textContent = (backend === "wasm-gc" ? "Wasm (GC)" : "JS") + " 解析器已就绪，镜像仅在本地处理。";
+    if (location.hash === "#ntfs") $("s-ntfs").click();
+    if (location.hash === "#ext4") $("s-ext4").click();
+  }).catch((e) => {
+    $("engine").textContent = "解析器加载失败";
+    fail(e.message);
   });
+})();
 </script>
 </body>
 </html>

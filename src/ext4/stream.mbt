@@ -8,8 +8,26 @@ pub fn read_inode_data(
   sb : Superblock,
   inode : Inode,
 ) -> Bytes raise Ext4Error {
+  read_inode_prefix(img, sb, inode, inode.size)
+}
+
+///|
+/// 只为预览范围分配缓冲区。inode.size 仍保留完整的逻辑长度。
+pub fn read_inode_prefix(
+  img : @block.Image,
+  sb : Superblock,
+  inode : Inode,
+  limit : Int64,
+) -> Bytes raise Ext4Error {
   check_readable_inode(inode)
-  if inode.size == 0L {
+  if limit < 0L || inode.size < 0L {
+    raise Corrupt(reason="negative inode size or read limit")
+  }
+  let size = if limit < inode.size { limit } else { inode.size }
+  if size > 0x7FFFFFFFL {
+    raise UnsupportedFeature(feature="file too large for an in-memory read")
+  }
+  if size == 0L {
     return b""
   }
   // 快符号链接：目标路径直接存在 i_block 的 60 字节里，不占数据块
@@ -17,12 +35,12 @@ pub fn read_inode_data(
     if inode.size > 60L {
       raise UnsupportedFeature(feature="slow symlink target")
     }
-    return @binio.slice(inode.block, 0, inode.size.to_int()) catch {
+    return @binio.slice(inode.block, 0, size.to_int()) catch {
       _ => raise Corrupt(reason="symlink target is outside i_block")
     }
   }
   let runs = extent_runs(img, sb, inode)
-  read_runs(img, sb, runs, inode.size)
+  read_runs(img, sb, runs, size)
 }
 
 ///|
@@ -33,12 +51,7 @@ fn read_runs(
   size : Int64,
 ) -> Bytes raise Ext4Error {
   let total = size.to_int()
-  let out : Array[Byte] = []
-  let mut i = 0
-  while i < total {
-    out.push(b'\x00')
-    i = i + 1
-  }
+  let out = FixedArray::make(total, b'\x00')
   let block_size = sb.block_size.to_int64()
   for run in runs {
     // 未初始化段对应的位置保持零，不去读磁盘
@@ -52,7 +65,13 @@ fn read_runs(
       if byte_start >= size {
         break
       }
-      let data = img.read(sb.block_offset(run.physical + k), sb.block_size) catch {
+      let remaining = size - byte_start
+      let count = if block_size < remaining {
+        block_size.to_int()
+      } else {
+        remaining.to_int()
+      }
+      let data = img.read(sb.block_offset(run.physical + k), count) catch {
         err =>
           raise Io(
             reason="cannot read data block " +
@@ -60,12 +79,6 @@ fn read_runs(
               ": " +
               @block.reason_of(err),
           )
-      }
-      let remaining = size - byte_start
-      let count = if block_size < remaining {
-        block_size.to_int()
-      } else {
-        remaining.to_int()
       }
       let mut j = 0
       while j < count {

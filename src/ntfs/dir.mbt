@@ -120,15 +120,12 @@ pub fn list_directory(
   mft : Mft,
   number : Int64,
 ) -> Array[DirEntry] raise NtfsError {
-  let raw = mft.read_record(img, number)
   let label = "MFT record " + number.to_string()
-  let fixed = apply_fixup(raw, vol.bytes_per_sector, label)
-  let header = parse_record(fixed)
+  // 只读一次记录，同时合并大目录拆到扩展记录中的 $INDEX_ALLOCATION。
+  let (header, attrs) = load_record(img, vol, mft, number)
   if !header.is_directory() {
-    raise Corrupt(reason=label + " is not a directory")
+    raise WrongType(reason=label + " is not a directory")
   }
-  // 大目录的 $INDEX_ALLOCATION 会被拆到扩展记录里，走合并版
-  let attrs = load_attributes(img, vol, mft, number)
   let out : Array[DirEntry] = []
   match find_named_attribute(attrs, ATTR_INDEX_ROOT, "$I30") {
     Some(root) => collect_index_entries(root.value, 0x10, out)

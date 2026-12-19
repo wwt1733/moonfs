@@ -8,3 +8,9 @@ import {
 }
 
 pkgtype(kind: "executable")
+
+// Node 18 会将独立的 .js 文件视作 CommonJS。
+
+options(
+  link: { "js": { "format": "cjs" } },
+)

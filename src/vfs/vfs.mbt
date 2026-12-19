@@ -1,8 +1,7 @@
 // 统一卷接口。
 //
-// 这一层的存在理由只有一个：让"支持一种新文件系统"变成往 `Fs` 上加一个
-// 变体，而不是在 CLI、示例、浏览器入口里各加一遍 if。上层只认 `Volume`
-// 与 `Entry`，不认 NTFS 还是 ext4。
+// 卷探测、路径解析和各格式的操作分发集中在本包。CLI、示例、浏览器入口
+// 通过 `Volume` 与 `Entry` 共享这些行为。
 //
 // 命名冲突说明：`@ntfs.Volume` 是 NTFS 的卷头结构，这里的 `Volume` 是
 // "一块能列目录、能读文件的卷"，两者不是一回事。
@@ -34,7 +33,7 @@ pub fn describe_error(err : VfsError) -> String {
 pub(all) struct Entry {
   name : String
   size : Int64
-  /// 实际占用字节数。ext4 上没有单独的分配字段，按 extent 覆盖的块算。
+  /// 数据占用字节数。ext4 按 extent 覆盖的块算，含未初始化段。
   allocated : Int64
   directory : Bool
   symlink : Bool
@@ -94,8 +93,7 @@ pub(all) struct Stream {
 /// 已识别的卷。
 ///
 /// NTFS 的 `Mft` 在打开卷时就建好：它要在镜像里解一次 `$MFT` 的 runlist，
-/// 每次列目录都重建一遍是白花钱。建不出来就当没识别到——一个连 MFT 都
-/// 打不开的 NTFS 卷，列目录和读文件都做不了。
+/// 列目录时复用。MFT 无法打开时，scan 会保留诊断。
 pub(all) enum Fs {
   Ntfs(@ntfs.Volume, @ntfs.Mft)
   Ext4(@ext4.Superblock)
@@ -178,65 +176,6 @@ pub fn Volume::notes(self : Volume) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 打开与探测
-// ---------------------------------------------------------------------------
-
-///|
-fn try_ntfs(img : @block.Image, start_lba : Int64) -> Volume? {
-  let vol = @ntfs.Volume::open(img, start_lba) catch { _ => return None }
-  let mft = @ntfs.Mft::open(img, vol) catch { _ => return None }
-  Some({ img, start_lba, fs: Fs::Ntfs(vol, mft), })
-}
-
-///|
-fn try_ext4(img : @block.Image, start_lba : Int64) -> Volume? {
-  let sb = @ext4.Superblock::open(img, start_lba) catch { _ => return None }
-  Some({ img, start_lba, fs: Fs::Ext4(sb), })
-}
-
-///|
-fn open_at(img : @block.Image, start_lba : Int64) -> Volume? {
-  match try_ntfs(img, start_lba) {
-    Some(vol) => Some(vol)
-    None => try_ext4(img, start_lba)
-  }
-}
-
-///|
-/// 在镜像里找所有能识别的卷。
-///
-/// 裸卷优先：偏移 0 处的引导扇区如果已经是 NTFS/ext4 卷头，就不再看分区
-/// 表——否则会把卷头当 MBR 读，得到一个看起来像分区表的垃圾。
-pub fn detect(img : @block.Image) -> Array[Volume] {
-  let out : Array[Volume] = []
-  match open_at(img, 0L) {
-    Some(vol) => {
-      out.push(vol)
-      return out
-    }
-    None => ()
-  }
-  let parts = @partition.read(img) catch { _ => [] }
-  for part in parts {
-    match open_at(img, part.start_lba) {
-      Some(vol) => out.push(vol)
-      None => ()
-    }
-  }
-  out
-}
-
-///|
-/// 打开镜像里的第一个卷。读单卷镜像是常用路径，省得调用方写下标。
-pub fn open(img : @block.Image) -> Volume raise VfsError {
-  let found = detect(img)
-  if found.is_empty() {
-    raise Unsupported(reason="no NTFS or ext4 volume found in this image")
-  }
-  found[0]
-}
-
-// ---------------------------------------------------------------------------
 // 目录与内容
 // ---------------------------------------------------------------------------
 
@@ -261,20 +200,62 @@ pub fn Volume::stat(self : Volume, path : String) -> Entry raise VfsError {
 
 ///|
 pub fn Volume::read(self : Volume, path : String) -> Bytes raise VfsError {
+  self.read_prefix(path, 0x7FFFFFFFFFFFFFFFL).0
+}
+
+///|
+/// 返回至多 limit 字节和文件逻辑大小。预览无需先构造整个稀疏文件。
+pub fn Volume::read_prefix(
+  self : Volume,
+  path : String,
+  limit : Int64,
+) -> (Bytes, Int64) raise VfsError {
+  if limit < 0L {
+    raise Unsupported(reason="negative read limit")
+  }
   match self.fs {
     Ntfs(vol, mft) => {
       let number = resolve_ntfs(self.img, vol, mft, path)
-      @ntfs.read_file(self.img, vol, mft, number) catch {
-        err => raise Corrupt(reason=@ntfs.describe_error(err))
+      @ntfs.read_file_prefix(self.img, vol, mft, number, limit) catch {
+        err => raise ntfs_read_error(err, path)
       }
     }
     Ext4(sb) => {
       let inode = resolve_ext4(self.img, sb, path)
-      @ext4.read_inode_data(self.img, sb, inode) catch {
-        err => raise Corrupt(reason=@ext4.describe_error(err))
+      if inode.is_directory() {
+        raise Unsupported(reason=path + " is a directory")
       }
+      let bytes = @ext4.read_inode_prefix(self.img, sb, inode, limit) catch {
+        err => raise ext4_error(err)
+      }
+      (bytes, inode.size)
     }
   }
+}
+
+///|
+fn ntfs_read_error(err : @ntfs.NtfsError, path : String) -> VfsError {
+  match err {
+    Encrypted(_) => Unsupported(reason="encrypted: " + path)
+    Reparse(..) => Unsupported(reason=@ntfs.describe_error(err))
+    WrongType(_) => Unsupported(reason=path + " is a directory")
+    NotFound(_) => NotFound(path~)
+    _ => Corrupt(reason=@ntfs.describe_error(err))
+  }
+}
+
+///|
+/// CLI 的 path:stream 只在 NTFS 上拆分。ext4 文件名可以包含冒号。
+pub fn Volume::read_spec(self : Volume, spec : String) -> Bytes raise VfsError {
+  if self.fs is Ntfs(_, _) {
+    if spec.split_once(":") is Some((file, stream)) {
+      if stream.is_empty() {
+        return self.read(file.to_owned())
+      }
+      return self.read_stream(file.to_owned(), stream.to_owned())
+    }
+  }
+  self.read(spec)
 }
 
 ///|
@@ -289,11 +270,16 @@ pub fn Volume::read_stream(
     Ntfs(vol, mft) => {
       let number = resolve_ntfs(self.img, vol, mft, path)
       @ntfs.read_named_stream(self.img, vol, mft, number, stream) catch {
-        err => raise Corrupt(reason=@ntfs.describe_error(err))
+        err => raise ntfs_read_error(err, path + ":" + stream)
       }
     }
     Ext4(_) => raise Unsupported(reason="ext4 has no named data streams")
   }
+}
+
+///|
+pub fn Volume::supports_streams(self : Volume) -> Bool {
+  self.fs is Ntfs(_, _)
 }
 
 ///|
@@ -320,7 +306,10 @@ pub fn Volume::streams(
       }
       out
     }
-    Ext4(_) => []
+    Ext4(sb) => {
+      let _ = resolve_ext4(self.img, sb, path)
+      []
+    }
   }
 }
 
@@ -337,6 +326,8 @@ fn list_ntfs(
 ) -> Array[Entry] raise VfsError {
   let number = resolve_ntfs(img, vol, mft, path)
   let raw = @ntfs.list_directory(img, vol, mft, number) catch {
+    WrongType(_) if number != 5L =>
+      raise Unsupported(reason=path + " is not a directory")
     err => raise Corrupt(reason=@ntfs.describe_error(err))
   }
   let out : Array[Entry] = []
@@ -474,6 +465,7 @@ fn resolve_ntfs(
   let mut current = 5L
   for name in segments(path) {
     let entries = @ntfs.list_directory(img, vol, mft, current) catch {
+      WrongType(_) if current != 5L => raise NotFound(path~)
       err => raise Corrupt(reason=@ntfs.describe_error(err))
     }
     let mut next : Int64? = None
@@ -530,8 +522,11 @@ fn list_ext4(
   path : String,
 ) -> Array[Entry] raise VfsError {
   let dir = resolve_ext4(img, sb, path)
+  if !dir.is_directory() && dir.number != 2L {
+    raise Unsupported(reason=path + " is not a directory")
+  }
   let raw = @ext4.list_directory(img, sb, dir) catch {
-    err => raise Corrupt(reason=@ext4.describe_error(err))
+    err => raise ext4_error(err)
   }
   let out : Array[Entry] = []
   for e in raw {
@@ -549,8 +544,7 @@ fn entry_of_ext4(
   sb : @ext4.Superblock,
   e : @ext4.DirEntry,
 ) -> Entry {
-  // 目录项只带 inode 号与类型，大小与链接标记要再读一次 inode。
-  // 读不出来退成 0 字节而不是让整次 ls 失败。
+  // 单个坏条目不能让兄弟项消失。只有列表允许降级，stat 会返回原始错误。
   let inode = @ext4.read_inode(img, sb, e.inode) catch {
     _ =>
       return {
@@ -568,20 +562,9 @@ fn entry_of_ext4(
         mode: 0,
       }
   }
-  {
-    name: e.name,
-    size: inode.size,
-    allocated: allocated_ext4(img, sb, inode),
-    directory: inode.is_directory(),
-    symlink: inode.is_symlink(),
-    compressed: false,
-    sparse: false,
-    encrypted: false,
-    reparse: "",
-    link_target: link_target_ext4(img, sb, inode),
-    reference: "inode " + e.inode.to_string(),
-    mode: inode.mode.to_int(),
-  }
+  let usage = @ext4.inode_usage(img, sb, inode) catch { _ => (0L, false) }
+  let target = link_target_ext4(img, sb, inode) catch { _ => "" }
+  ext4_entry(e.name, inode, usage, target)
 }
 
 ///|
@@ -591,52 +574,48 @@ fn stat_ext4(
   path : String,
 ) -> Entry raise VfsError {
   let inode = resolve_ext4(img, sb, path)
-  let name = if segments(path).is_empty() { "/" } else { last_segment(path) }
+  let usage = @ext4.inode_usage(img, sb, inode) catch {
+    err => raise ext4_error(err)
+  }
+  let target = link_target_ext4(img, sb, inode) catch {
+    err => raise ext4_error(err)
+  }
+  ext4_entry(last_segment(path), inode, usage, target)
+}
+
+///|
+fn ext4_entry(
+  name : String,
+  inode : @ext4.Inode,
+  usage : (Int64, Bool),
+  target : String,
+) -> Entry {
   {
     name,
     size: inode.size,
-    allocated: allocated_ext4(img, sb, inode),
+    allocated: usage.0,
     directory: inode.is_directory(),
     symlink: inode.is_symlink(),
     compressed: false,
-    sparse: false,
-    encrypted: false,
+    sparse: usage.1,
+    encrypted: inode.is_encrypted(),
     reparse: "",
-    link_target: link_target_ext4(img, sb, inode),
+    link_target: target,
     reference: "inode " + inode.number.to_string(),
     mode: inode.mode.to_int(),
   }
 }
 
 ///|
-/// ext4 的"分配大小"= extent 覆盖的块数 × 块大小。未初始化段也算分配：
-/// 那些块在磁盘上确实被占着，只是内容没写过。
-fn allocated_ext4(
-  img : @block.Image,
-  sb : @ext4.Superblock,
-  inode : @ext4.Inode,
-) -> Int64 {
-  let runs = @ext4.extent_runs(img, sb, inode) catch { _ => return 0L }
-  let mut blocks = 0L
-  for run in runs {
-    blocks = blocks + run.length
-  }
-  blocks * sb.block_size.to_int64()
-}
-
-///|
-/// ext4 的链接目标就是 inode 内容本身（快链接存在 `i_block` 里）。读不出来
-/// 就返回空串，不让一条坏链接毁掉整个目录列表。
 fn link_target_ext4(
   img : @block.Image,
   sb : @ext4.Superblock,
   inode : @ext4.Inode,
-) -> String {
-  if !inode.is_symlink() {
+) -> String raise @ext4.Ext4Error {
+  if !inode.is_symlink() || inode.is_encrypted() {
     return ""
   }
-  let body = @ext4.read_inode_data(img, sb, inode) catch { _ => return "" }
-  @utf8.decode_lossy(body)
+  @utf8.decode_lossy(@ext4.read_inode_data(img, sb, inode))
 }
 
 ///|
@@ -647,11 +626,14 @@ fn resolve_ext4(
 ) -> @ext4.Inode raise VfsError {
   // 根目录固定是 inode 2
   let mut inode = @ext4.read_inode(img, sb, 2L) catch {
-    err => raise Corrupt(reason=@ext4.describe_error(err))
+    err => raise ext4_error(err)
   }
   for name in segments(path) {
+    if !inode.is_directory() && inode.number != 2L {
+      raise NotFound(path~)
+    }
     let entries = @ext4.list_directory(img, sb, inode) catch {
-      err => raise Corrupt(reason=@ext4.describe_error(err))
+      err => raise ext4_error(err)
     }
     let mut next : Int64? = None
     for e in entries {
@@ -664,7 +646,7 @@ fn resolve_ext4(
       Some(n) => n
     }
     inode = @ext4.read_inode(img, sb, number) catch {
-      err => raise Corrupt(reason=@ext4.describe_error(err))
+      err => raise ext4_error(err)
     }
   }
   inode

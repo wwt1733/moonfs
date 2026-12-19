@@ -1,7 +1,7 @@
 // 递归遍历一块镜像，打印整棵目录树。
 //
 // 这是库 API 的最小完整用法：读镜像 → 探测卷 → 列目录 → 读命名流。全程
-// 不经过 CLI 的路径解析，三个后端跑的是同一份代码。探测走 `@vfs`，所以
+// 不经过 CLI 的参数解析。卷探测和路径解析走 `@vfs`，所以
 // 同一份示例对 NTFS 与 ext4 都成立——这正是加这一层的目的。
 //
 //   moon run examples/walk -- testdata/synth-ntfs.img
@@ -52,12 +52,15 @@ fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Unit {
   }
   for entry in entries {
     let path = prefix + "/" + entry.name
-    if entry.directory {
+    if entry.directory && !entry.symlink && entry.reparse == "" {
       println(path + "/")
       walk(vol, path, depth + 1)
     } else {
       println(path + "  " + entry.size.to_string() + " B" + marks_of(entry))
-      // 命名数据流与默认流平级，都读一遍才不会漏字节
+      if !vol.supports_streams() {
+        continue
+      }
+      // 命名流与默认流分开列出。
       let streams : Array[@vfs.Stream] = vol.streams(path) catch { _ => [] }
       for stream in streams {
         println("    :" + stream.name + "  " + stream.size.to_string() + " B")
@@ -89,18 +92,27 @@ fn main {
       return
     }
   }
-  let found = @vfs.detect(img)
-  if found.is_empty() {
-    println("no NTFS or ext4 volume found in " + path)
-    return
+  let scan = @vfs.scan(img)
+  for issue in scan.issues {
+    println("warning: " + @vfs.describe_error(issue))
   }
-  let vol = found[0]
-  println(
-    "/  (" +
-    (vol.size_bytes() / 1024L).to_string() +
-    " KiB, " +
-    vol.kind() +
-    ")",
-  )
-  walk(vol, "", 0)
+  if scan.volumes.is_empty() {
+    println("no readable volume in " + path)
+    @env.exit(1)
+  }
+  for i, vol in scan.volumes {
+    println(
+      "#" +
+      i.to_string() +
+      " /  (" +
+      (vol.size_bytes() / 1024L).to_string() +
+      " KiB, " +
+      vol.kind() +
+      ")",
+    )
+    if vol.notes() != "" {
+      println(vol.notes())
+    }
+    walk(vol, "", 0)
+  }
 }

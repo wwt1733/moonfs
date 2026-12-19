@@ -13,6 +13,8 @@ pub suberror NtfsError {
   ///
   /// 与 `Corrupt` 分开：文件没坏，只是没有这个流。
   NotFound(name~ : String)
+  /// 记录有效，但类型不适用于本次目录或文件操作。
+  WrongType(reason~ : String)
   /// 读到了重解析点。
   ///
   /// 链接本身能读，目标不能：目标可能在镜像之外，跟过去等于凭空造出
@@ -20,9 +22,7 @@ pub suberror NtfsError {
   Reparse(kind~ : String, target~ : String)
   /// 内容被 EFS 加密。
   ///
-  /// 解密需要用户的证书与私钥，离线镜像解析器拿不到，因此这是物理上
-  /// 不可行而非实现偷懒。带上路径是为了让调用方能告诉用户"哪个文件
-  /// 读不了"，而不是整个卷失败。
+  /// 当前没有密钥管理和解密接口。保留路径，调用方仍可读取卷中的其他文件。
   Encrypted(path~ : String)
 }
 
@@ -214,6 +214,7 @@ pub fn describe_error(err : NtfsError) -> String {
     Corrupt(reason~) => "corrupt: " + reason
     Io(reason~) => "io: " + reason
     NotFound(name~) => "not found: " + name
+    WrongType(reason~) => reason
     Reparse(kind~, target~) =>
       "reparse point (" + kind + "): " + target + " -- not followed"
     Encrypted(path~) => "encrypted: " + path

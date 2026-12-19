@@ -18,6 +18,20 @@ pub fn read_compressed(
   attr : Attribute,
   runs : Array[Run],
 ) -> Bytes raise NtfsError {
+  read_nonresident(img, vol, { ..attr, runs, }, attr.data_size, compressed=true)
+}
+
+///|
+/// 只解压覆盖有效数据区间的单元，最后一个单元按前缀长度截断。
+fn decompress_prefix(
+  img : @block.Image,
+  vol : Volume,
+  attr : Attribute,
+  total : Int64,
+) -> Bytes raise NtfsError {
+  if attr.compression_unit < 0 || attr.compression_unit > 30 {
+    raise Corrupt(reason="invalid compression unit")
+  }
   let unit_clusters = if attr.compression_unit <= 0 {
     1L
   } else {
@@ -25,9 +39,8 @@ pub fn read_compressed(
   }
   let cluster = vol.cluster_size.to_int64()
   let unit_bytes = unit_clusters * cluster
-  let total = attr.data_size
-  if total <= 0L {
-    return Default::default()
+  if unit_bytes > 0x7FFFFFFFL || unit_bytes <= 0L {
+    raise Corrupt(reason="invalid compression unit size")
   }
   let out : Array[Byte] = []
   let mut unit = 0L
@@ -38,7 +51,7 @@ pub fn read_compressed(
       img,
       vol.base_offset,
       cluster,
-      runs,
+      attr.runs,
       start_vcn,
       end_vcn,
     )

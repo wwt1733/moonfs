@@ -1,298 +1,242 @@
-# moonfs
+# moonfs 0.4.1
 
-**Pure MoonBit, FFI-free read-only filesystem image parser. NTFS 3.1 and ext4 both read today.**
+**Read-only NTFS 3.1 and ext4 image parsing in MoonBit.**
 
-在浏览器里直接打开一块磁盘镜像，列出目录、读出文件——不需要挂载、不需要 root、不需要一个 C 库。
+MoonFS 直接读取磁盘镜像，无需挂载或管理员权限。可以在命令行查分区、列目录、核对文件大小和权限、提取文件，也可以在浏览器中预览内容。解析核心由 MoonBit 编写，不依赖外部文件系统库。
 
-用包：
+[在线演示](https://wwt1733.github.io/moonfs/) · [申报书](docs/proposal.md) · [Windows 验证记录](docs/verification-windows.md) · [CI 配置](.github/workflows/ci.yml)
 
-```
-moon add wwt1733/moonfs
-```
+**0.4.1 版本说明**　CLI、浏览器和示例使用统一的可读卷编号。此版本修复了 NTFS 有效数据长度、ext4 稀疏与加密标志、文本输出和二进制导出、浏览器 JS 回退，并提供 `scan` 诊断与 `read_prefix` 限长预览。
 
-**在浏览器里试：** <https://wwt1733.github.io/moonfs/> —— 把镜像拖进去就能看目录树和十六进制，解析全部在这个页面里完成，文件不会上传。内置两个示例（NTFS 22 KB 原样、ext4 16 MB 以 gzip 传输）。
+在使用 MoonBit 的项目根目录运行以下命令，可从 [Mooncakes](https://mooncakes.io/docs/wwt1733/moonfs) 安装指定版本。
 
-从源码跑（含测试与两块测试镜像，能重放 `testdata/` 里的镜像）：
-
-```
-git clone https://github.com/wwt1733/moonfs
-cd moonfs && moon test
+```sh
+moon add wwt1733/moonfs@0.4.1
 ```
 
-> 命名空间 `wwt1733` 对应 GitHub 账户，当前版本 0.4.0，已发布到 mooncakes（2026-12-05）。
+## 快速上手
 
-## 为什么需要它
+安装 MoonBit 和 Node.js 后，在 MoonFS 源码仓库根目录运行以下命令。仓库自带镜像，不需要先制作测试盘。JS 版 CLI 与遍历示例使用 CommonJS 输出，已在 Node.js 18 和 24 上验证。
 
-现存的文件系统解析实现几乎都绑定在 C 库上：Linux 侧是 `ntfs-3g`（GPL）和内核的 ext4 驱动，Windows 侧是 `libfsntfs`。这些方案有三个绕不过去的问题：
-
-1. **无法进入 WebAssembly。** C 绑定必须依赖原生 ABI，而 MoonBit 的主力场景之一正是 wasm / wasm-gc。想在浏览器里分析一块镜像，目前没有可用方案。
-2. **需要特权。** 挂载镜像要求 root 或管理员权限，容器和 CI 环境里通常拿不到。
-3. **行为不统一。** 同一份解析代码在 native、JS、wasm 上的结果是否一致，没有统一答案。
-
-moonfs 用纯 MoonBit 实现镜像层与文件系统层的字节解析，不依赖 FFI，因此同一份代码可以在 native / JS / wasm-gc 后端上跑，并且可以在没有特权、没有挂载点的前提下直接读取镜像内容。
-
-## 分层结构
-
-解析分四层，每层只依赖上一层的输出，换一层不影响其他层：
-
-| 层 | 包 | 职责 | 可替换点 |
-| --- | --- | --- | --- |
-| 字节层 | `@block` | 镜像当只读字节源，越界即报错 | 数据源换成文件 / 内存 / wasm 宿主内存 |
-| 定位层 | `@partition` | MBR / GPT → 卷起始偏移 | 裸卷传 0，分区内卷传 `start_lba` |
-| 结构层 | `@ntfs` / `@ext4` | 卷内结构 → 目录树与文件流 | 换文件系统只换这一层 |
-| 统一层 | `@vfs` | 探测卷；统一目录项、内容、命名流 | 加文件系统只加一个 `Fs` 变体 |
-
-CLI、`examples/walk` 与浏览器 demo 都只调 `@vfs`，因此 ext4 与 NTFS 走的是同一条代码路径——"ext4 只到库 API"这种裂缝从结构上就没有了。
-
-两条路径都在 CI 里：`testdata/synth-ntfs.img` 是裸卷（引导扇区在偏移 0），`testdata/win-ntfs.img` 是分区内卷（MBR，起点 LBA 128），同一个 `Volume::open` 各跑一遍。
-
-## 当前进度
-
-这是 0.4.0 的状态，进度如实列出：
-
-| 模块 | 状态 | 说明 |
-| --- | --- | --- |
-| `src/binio` | 已完成 | 小端/大端定长整数读取，带边界检查 |
-| `src/checksum` | 已完成 | crc32 / crc32c，对标准校验向量 |
-| `src/block` | 已完成 | 镜像字节源、扇区对齐访问、越界保护 |
-| `src/partition` | 已完成 | MBR 分区表、GPT 头与分区项（含 CRC32 校验） |
-| `src/ntfs` | **已完成** | 卷头、MFT 记录与 USA 修复、属性链、`$ATTRIBUTE_LIST` 合并（含非常驻列表）、runlist、`$I30` 目录枚举、数据流、LZNT1 解压、稀疏段 |
-| `src/ext4` | **只读核心已完成** | 超级块与 feature 白名单、块组描述符、inode、extent 树、目录、数据流 |
-| `src/vfs` | **已完成** | 卷探测（裸卷优先、分区表回退）、统一目录项与内容读取、NTFS 命名流；ext4 上明确报"没有命名流"而不是拿默认流冒充 |
-| `cmd/main` | **两种文件系统都通** | CLI 七个子命令 `info` / `partitions` / `ls` / `stat` / `cat` / `streams` / `export`，NTFS 与 ext4 共用 |
-
-未完成的部分不会在文档里写成"已支持"。
-
-## 0.4.0 补上的落差
-
-0.3.0 里 ext4 只有库 API：`cmd/main` 一进去就找 NTFS 卷，拿一块 ext4 镜像连 `info` 都读不出卷。这一版补的就是这条裂缝：
-
-- **新增 `src/vfs`**：卷探测（裸卷优先、分区表回退）+ 统一的目录项 / 内容 / 命名流接口。`Fs` 是整个仓库里唯一需要按格式分支的地方。
-- **CLI 全量走统一层**：`info` / `partitions` / `ls` / `stat` / `cat` / `streams` / `export` 对 ext4 与 NTFS 一视同仁。
-- **新增 `stat` 子命令**：大小、实际占用、类型、底层标识（`record N` / `inode N`）、压缩 / 稀疏 / 加密 / 链接标记一次给全；ext4 一侧额外给出 `i_mode` 的八进制与 `-rw-r--r--` 形式，NTFS 没有这个概念就不打印该行。
-- **`examples/walk` 不再只认 NTFS**：同一份示例走完 ext4 的整棵树，符号链接打印目标而不跟随。
-- **一块镜像里选卷**：`--volume <n>` 按 `info` 打印的 `#` 号取卷，默认 0。之前 `detect` 返回的是数组，但所有消费者都只取 `[0]`——多卷那条循环等于没被跑过。
-- **新增 GPT 混合镜像 fixture**：`testdata/mixed-gpt.img`（16.4 MiB，压缩后 27 KiB），一个 NTFS 分区 + 一个 ext4 分区，由 `tools/make_mixed_image.py` 拼接两块现成镜像生成，不需要 `mke2fs`。同一个 `/big.bin` 在 `#0` 是 1000 B（`record 7`）、在 `#1` 是 300000 B（`inode 13`），这一对数字同时证明卷基址被算进了偏移。
-- **CI 覆盖两种文件系统**：ext4 的 `info` / `ls` 在 wasm-gc 与 js 下逐行 `diff`，`export` 出来的字节与生成器写入的图案逐字节比对，htree 目录 400 个条目全数；混合镜像上逐卷核对到内容层，越界卷号与非法值必须非零退出。
-
-0.4.0 已发布到 mooncakes：`moon add wwt1733/moonfs` 拿到的是带 `src/vfs`、`web/core`、`web/wasm` 的这一版。
-
-## 支持矩阵
-
-| 能力 | NTFS | ext4 |
-| --- | --- | --- |
-| 分区表定位（MBR / GPT） | 是 | 是（同一层，与文件系统无关） |
-| 卷头 / 超级块 | 是 | 是（`incompat` 白名单） |
-| MFT / inode 遍历 | 是 | 是（含 64 位块号） |
-| 目录枚举 | 是（`$I30` B+ 树） | 是（线性扫描，htree 目录同路径） |
-| 常驻数据 | 是 | 是（含内联在 `i_block` 的符号链接目标） |
-| 多段数据 | 是（runlist） | 是（extent 树，深度上限 5） |
-| 稀疏 / 洞 | 是（读作零） | 是（洞与未初始化段都读作零） |
-| 压缩 | LZNT1 解压 | 不适用（ext4 无内置压缩） |
-| 加密内容 | EFS 返回 `Encrypted`，不吐密文 | 加密 inode 拒绝读取 |
-| 命名数据流（ADS） | 是（列出并单独读出） | 不适用 |
-| 重解析点 / 符号链接 | 报 tag 与目标，不跟随 | 读出链接目标，但不跟随 |
-| 权限位 | 不适用（NTFS 无 POSIX 权限，`stat` 不打印该行） | 是（`i_mode`：`0644 (-rw-r--r--)`） |
-| 卷版本 | `$VOLUME_INFORMATION`（`info` 打印） | 不适用（按 feature 位判定） |
-
-## ext4 验证方式（可重放）
-
-`testdata/ext4.img` 由 `tools/make_ext4_image.sh` 生成——`mke2fs` 建卷、`debugfs` 写文件、`e2fsck -D` 把大目录转成 htree。全部由 e2fsprogs 完成，不是手写字节：自己写的编码器和自己的解码器共用同一个误解时，测试会互相印证。
-
-```
-wsl -e bash tools/make_ext4_image.sh    # 或任意 Linux + e2fsprogs
+```sh
+moon update
+moon check --deny-warn
+moon run cmd/main --target js -- info testdata/mixed-gpt.img
+moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin
+moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin --volume 1
+moon run cmd/main --target js -- cat testdata/ext4.img /hello.txt
 ```
 
-| 对象 | 形状 | 断言 |
-| --- | --- | --- |
-| `hello.txt` | 14 B 常驻 | 内容等于 `hello, moonfs\n` |
-| `big.bin` | 300000 B，逻辑块 30..40 被 punch | 4 段 extent，逐字节等于图案，洞读出零 |
-| `sparse.bin` | 100000 B、零个数据块 | 读出 100000 个零（extent 树为空） |
-| `unwritten.bin` | 40000 B、一段未初始化 extent | 读出全零；单元测试里那个块塞满 `0x5A`，照读就会露 |
-| `sub/nested.txt` | 子目录 | 逐级解析，100 B 内容正确 |
-| `link.txt` | 快符号链接 | 目标存 `i_block`，读出 `target-of-link` |
-| `many/` | 400 个文件，`e2fsck -D` 转成 htree | 402 个条目全列出，`f123` 可读 |
+混合镜像有两个同名文件。上面两次 `stat` 应得到以下结果。
 
-超级块 12 个字段与 `dumpe2fs` 逐项相等；inode 号、extent 形状与 `debugfs` 的 `stat` / `blocks` 对齐。
+| 卷号 | 格式 | 原分区槽号 | 起始 LBA | `size` 逻辑大小 | `allocated` 数据占用 | `reference` |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| `#0`（默认） | NTFS | 0 | 40 | 1000 B | 1024 B | `record 7` |
+| `#1` | ext4 | 1 | 85 | 300000 B | 258048 B | `inode 13` |
 
-**不做**：ext2 风格的旧式块映射（无 extents）直接拒绝；htree 不做哈希查找，走线性扫描；journal 不重放，`needs_recovery` 只作为标志暴露。
+ext4 的 `/big.bin` 在第 30 到 40 个逻辑块之间有洞（从 0 编号，含两端）。实际分配了 63 个 4096 B 的数据块，`flags` 显示 `sparse`。
 
-## 目标格式版本
+## 命令行
 
-**NTFS：目标是 3.1**（Windows XP 起的默认版本，覆盖当前所有在用的 Windows）。版本号读自 `$VOLUME_INFORMATION` 属性。读到 3.0 / 1.2 卷时结构层仍可解析，但 `$Secure` 等后加的元文件语义不做承诺。
+下面用 `moonfs` 简写 `moon run cmd/main --target js --`。`moon add` 安装库，运行仓库中的命令行程序请用 `moon run`。
 
-**ext4：按 feature flag 判定，而不是按内核版本。** ext4 磁盘格式是一组特性位的组合，实现读超级块的 `compat` / `ro_compat` / `incompat`，`incompat` 走白名单——遇到不认识的位直接拒绝打开并报 `UnsupportedFeature`，而不是按最接近的布局去猜。代价是少数合法卷（`META_BG`、`INLINE_DATA` 等）会被拒；读出错误内容还不报错，比读不了严重。
+| 命令 | 用途 |
+| --- | --- |
+| `moonfs info <image>` | 显示镜像大小、分区数、可读卷、几何信息及诊断 |
+| `moonfs partitions <image>` | 列出 MBR 或 GPT 分区表的原始槽号、位置和大小 |
+| `moonfs ls <image> [path]` | 列一层目录，默认 `/` |
+| `moonfs stat <image> <path>` | 查看类型、逻辑大小、数据占用、底层标识、标志及可取得的链接目标，ext4 另显示权限 |
+| `moonfs cat <image> <path>[:stream] [--out <file>]` | 输出文本，或将原始字节写到文件 |
+| `moonfs streams <image> [path]` | 列出命名数据流，默认 `/` |
+| `moonfs export <image> <path>[:stream] <file>` | 将默认流或 NTFS 命名流导出到本地 |
 
-## 一期读取终点
+### 选卷与错误
 
-"解析文件系统"这句话没有边界就没有验收标准。一期的终点分三层：
+- `info` 和 `partitions` 查看整张镜像，不接受 `--volume`。另外五个命令都支持 `--volume <n>`，省略时选 `#0`。无效数字、负数、溢出、卷号越界、参数缺失或重复选项会以非零状态退出。
+- `info` 的 `#n` 是从 0 开始的可读卷序号。空槽、未知格式和无法打开的分区不占用卷号。`partition` 是从 0 开始的原表项槽号，`start_lba` 是起始扇区。裸卷从 LBA 0 开始，没有分区号。CLI 和网页使用同一套编号。
+- 扫描先检查偏移 0 处的裸卷，再尝试分区表。找到有效分区表但打不开卷时，`info` 仍可显示分区数、0 个可读卷和相关诊断。文件操作需要能打开的卷。遇到已识别的 ext4 不支持特性会保留名称或位值。
+- 按目录项名称精确匹配路径。`ls` 会跳过 `.` 和 `..`，单项元数据损坏时尽量列出其余内容。NTFS 记录读取失败时保留目录索引自带的大小。ext4 读不到 inode 时以 0 B 占位，计算 extent 占用失败时仅占用值退为 0。需要核对单个文件时用 `stat`，它会报告相关记录或 extent 解析错误。
 
-| 层 | 终点 | 判据 |
-| --- | --- | --- |
-| 元数据层 | 从镜像字节走到完整目录树 | 每个条目给出名字、MFT 记录号与序列号、逻辑 / 占用大小、三个时间戳、压缩 / 稀疏标志；路径由名字逐级拼出 |
-| 内容层 | 任意文件 → 正确字节流 | 覆盖常驻、非常驻单段、非常驻多段、稀疏、LZNT1 压缩、尾部不足一压缩单元六种情形，读出内容与原文件逐字节相同 |
-| 导出层 | CLI 能落盘 | `ls` 输出目录树、`cat` 输出内容、`export` 把文件还原到本地 |
+### 文本、二进制和命名流
 
-## 一期范围外
+`cat` 验证整个文件，只直接输出不含 NUL 的合法 UTF-8，保留原有换行。空文件输出 0 字节。拒绝二进制时会输出错误说明并以非零状态退出。需要保存原始字节时使用 `--out` 或 `export`。目录不能作为普通文件导出，目标文件写入失败也会返回非零。请为输出选择与输入镜像不同的文件。
 
-边界写死，避免"大而全"导致的半成品：
+```sh
+moon run cmd/main --target js -- streams testdata/synth-ntfs.img /hello.txt
+moon run cmd/main --target js -- cat testdata/synth-ntfs.img /hello.txt:meta
+moon run cmd/main --target js -- cat testdata/win-ntfs.img '/$AttrDef' --out attrdef.bin
+moon run cmd/main --target js -- export testdata/mixed-gpt.img /big.bin ext4-big.bin --volume 1
+```
 
-- **只读。** 不写镜像、不改文件系统、不做日志重放（`$LogFile` / ext4 journal）。
-- **不做数据恢复与删除文件找回。** 那是另一个问题域。
-- **不做 EFS 解密。** 需要用户的证书与私钥，任何离线镜像解析器都拿不到，因此这是物理上不可行，而非实现偷懒。遇到加密属性返回 `Encrypted` 并带上路径，不返回密文冒充内容。
-- **不跟随重解析点。** 符号链接与目录联接的目标可能是 `\??\C:\Windows` 这种镜像之外的路径，跟过去等于凭空造出一条镜像里并不存在的路径。能读到的是链接本身：tag、substitute name、print name，原样交回调用方，由它决定要不要解释。
-- **不做 ext4 htree 的哈希查找。** 条目按 `rec_len` 线性扫描，htree 目录也一样走这条路径（已在 fixture 上验证）；不实现按哈希定位，慢但正确。
-- **镜像整块进内存。** `@block.Image` 是 `Bytes` 上的视图，没有分块读取：实践上限约几百 MB，够读分区镜像、U 盘镜像和教学样本，但整盘取证镜像（几十上百 GB）不适合。改成按需读取要把 `Image` 换成接口，代价见 README 之外的设计笔记——在浏览器里也拿不到同步随机读，所以那不是一句"加个窗口"能解决的。
-- **不做挂载、不做内核集成、不做写回缓存。**
+NTFS 样本的 `/hello.txt` 默认流为 14 B，`:meta` 流为 9 B。ext4 文件名里的冒号按原名处理。对已有的 ext4 路径，`streams` 显示 `no named data streams`，VFS 返回空数组。路径不存在会报错，显式调用 `read_stream` 读取 ext4 命名流会返回 `Unsupported`。
 
-## 使用
+## 在 MoonBit 中使用
+
+下面的示例从首卷读取 `/big.bin` 的前 64 B。`read_prefix` 同时返回预览字节和原文件的逻辑长度。在当前源码根目录下新建一个示例包，如 `readme/`，将下列内容保存为该包的 `moon.pkg`。
+
+```text
+import {
+  "wwt1733/moonfs/src/block",
+  "wwt1733/moonfs/src/vfs",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  link: { "js": { "format": "cjs" } },
+)
+```
+
+将以下代码保存为同一目录的 `main.mbt`。在项目根目录运行 `moon run readme --target js`，应输出 `ntfs 64/1000`。
 
 ```moonbit
-// 读一块镜像的分区表
-let img = @block.Image::from_bytes(bytes)
-let parts = @partition.read(img)
+///|
+fn show_header(img : @block.Image) -> Unit raise @vfs.VfsError {
+  let scan = @vfs.scan(img)
+  for issue in scan.issues {
+    println(@vfs.describe_error(issue))
+  }
+  let vol = scan.volume(0)
+  let (head, total) = vol.read_prefix("/big.bin", 64L)
+  println(vol.kind() + " " + head.length().to_string() + "/" + total.to_string())
+}
 
-// 打开 NTFS 卷与它的 MFT
-let vol = @ntfs.Volume::open(img, parts[0].start_lba)
-let mft = @ntfs.Mft::open(img, vol)
-
-// 列根目录（根目录固定是记录号 5）
-let entries = @ntfs.list_directory(img, vol, mft, 5L)
-
-// 按记录号读文件内容（压缩、稀疏、多段都在这个入口下面处理）
-let data = @ntfs.read_file(img, vol, mft, entries[0].record_number)
+///|
+fn main raise {
+  let bytes = @fs.read_file_to_bytes("testdata/mixed-gpt.img")
+  show_header(@block.Image::from_bytes(bytes))
+}
 ```
 
-上面是骨架。完整可运行版本在 `examples/walk`：递归走完整棵树，打印每个文件的标志、时间戳与命名流。
+`@vfs.open(img)` 打开第一个可读卷，`@vfs.detect(img)` 只返回卷数组。需要检查原分区或部分失败时用 `@vfs.scan(img)`。完整内容可调用 `vol.read(path)`，命名流可调用 `vol.read_stream(path, name)`。`VfsError` 区分 `NotFound`、`Unsupported` 和 `Corrupt`。
 
+[可运行示例](examples/walk/main.mbt) 依次遍历每个可读卷，打印路径、文件大小、标志、命名流和能取得的链接目标。深度上限为 32，链接不跟随。
+
+```sh
+moon run examples/walk --target js -- testdata/synth-ntfs.img
+moon run examples/walk --target js -- testdata/mixed-gpt.img
 ```
-$ moon run examples/walk -- testdata/synth-ntfs.img
-/  (22 KiB, cluster 512 B)
+
+第一条命令的输出如下。
+
+```text
+#0 /  (22 KiB, ntfs)
 /big.bin  1000 B
-/compressed.txt  1024 B
+/compressed.txt  1024 B compressed
 /deep.bin  2000 B
 /hello.txt  14 B
     :meta  9 B
-/sparse.bin  512 B
+/sparse.bin  512 B sparse
 /split.bin  2000 B
 ```
 
-这个示例在 CI 里每次 push 都跑，而且 wasm-gc 与 js 两后端的输出要逐行 `diff`——示例跑不起来或者后端输出不一致，CI 会红。
+## 项目结构
 
-ext4 走同一套字节层，入口换成超级块：
+| 位置 | 职责 |
+| --- | --- |
+| [src/block](src/block/block.mbt)、[src/binio](src/binio/binio.mbt)、[src/checksum](src/checksum/checksum.mbt) | 内存镜像、按扇区或偏移量读取、定长整数、CRC32 与 CRC32C |
+| [src/partition](src/partition/gpt.mbt) | MBR 与 GPT 主表，检查 GPT 主头与表项数组的 CRC |
+| [src/ntfs](src/ntfs/stream.mbt) | 引导扇区、MFT、USA 修复、属性及其扩展记录、目录索引、数据流与 LZNT1 |
+| [src/ext4](src/ext4/stream.mbt) | 超级块、块组描述符、inode、extent 树、目录、符号链接与文件数据 |
+| [src/vfs](src/vfs/vfs.mbt) | [卷扫描](src/vfs/scan.mbt)、路径解析、统一目录项、文件及命名流接口 |
+| [cmd/main](cmd/main/main.mbt)、[examples/walk](examples/walk/main.mbt)、[web/core](web/core/core.mbt) | 共用 VFS 的命令行、递归示例与浏览器接口 |
 
-```moonbit
-// 裸卷传 0；分区内卷传所在分区的起始 LBA
-let sb = @ext4.Superblock::open(img, 0L)
+增加文件系统需要实现相应的结构解析、卷探测和各项 VFS 操作。宿主文件读写、终端输出、JS 桥接与网页交互由各自入口负责。解析核心不使用 FFI，CLI 使用 `moonbitlang/x/fs` 及按后端选择的标准输出接口。
 
-// 按路径解析到 inode，再读内容
-let inode = @ext4.resolve_path(img, sb, "/sub/nested.txt")
-let body = @ext4.read_inode_data(img, sb, inode)
+## 支持范围
+
+| 能力 | NTFS 3.1 | ext4 |
+| --- | --- | --- |
+| 卷与目录 | 从 `$VOLUME_INFORMATION` 读取版本，解析 `$I30` 目录索引 | 按超级块特性位判断，按 `rec_len` 线性读取普通和 htree 目录 |
+| 文件数据 | 常驻与非常驻数据、runlist、跨记录 `$ATTRIBUTE_LIST`、稀疏段、LZNT1 压缩 | extent 树、洞和已分配未初始化段，支持读出内嵌于 `i_block` 的快符号链接 |
+| 占用与标志 | 非常驻默认流按实际分配的非稀疏簇计算，常驻流按值的长度计。压缩、加密、稀疏标志来自属性 | 按 extent 覆盖的数据块计算，包含未初始化的预分配块。普通文件逻辑范围有洞时标记 `sparse`，按 inode 标识加密 |
+| 权限与标识 | `record N`，不提供 POSIX 模式行 | `inode N` 和 `i_mode`，如 `0644 (-rw-r--r--)` |
+| 链接 | 显示可解析的重解析点信息，读取无默认流的链接会报告目标 | 读取符号链接得到目标本身 |
+| 加密内容 | 拒绝读取 EFS 加密流 | 拒绝读取 fscrypt 加密 inode 的内容 |
+
+`allocated` 只统计这里描述的文件数据，不代表完整文件系统元数据开销。例如 Windows 样本的 `/big.txt` 逻辑大小为 204847 B，压缩后占 28672 B。NTFS 非常驻流以首段的文件长度与有效数据长度为准，超出有效长度至文件末尾的字节补零。普通流、命名流和压缩流共用这一规则。参见 Microsoft 的 [有效数据长度说明](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/fsutil-file#remarks) 和 [属性记录头](https://learn.microsoft.com/en-us/windows/win32/devnotes/attribute-record-header)。
+
+**当前限制**
+
+- 只读镜像，不挂载、不写回、不恢复删除文件、不重放日志、不跟随链接。没有 FAT 适配器。GPT 解析器读取主表，未提供备份表恢复功能。
+- ext4 拒绝未经支持的 `incompat` 位，包括 `META_BG`、`INLINE_DATA`、`DIRDATA` 和 `CASEFOLD`。未实现旧式间接块映射和 htree 哈希查找。`RECOVER` 会使 `needs_recovery` 为真，`info` 和页面提示待恢复，看到的数据可能与日志重放后的状态不同。特性位定义见 [Linux ext4 超级块文档](https://docs.kernel.org/filesystems/ext4/super.html)。
+- CLI 与网页将整张镜像放入内存，使用 512 B 扇区。完整读取或导出还需容纳文件内容，适合分区样本与能装入内存的镜像。预览只为所请求的文件前缀读取必要的数据块或压缩单元，仍会读取目录和布局元数据。
+
+## 浏览器演示
+
+可以选择页面的内置 NTFS、ext4 示例，或拖入本地镜像。文件解析在浏览器内完成，页面不上传所选镜像。打开 [在线演示](https://wwt1733.github.io/moonfs/demo/#ntfs) 可直接加载 NTFS 示例，页眉显示版本号。测试当前源码时，先在项目根目录执行以下命令，再打开 [本地 NTFS 示例](http://127.0.0.1:8765/#ntfs)。
+
+```sh
+bash tools/build_demo.sh
+python -m http.server 8765 --bind 127.0.0.1 --directory docs/demo
 ```
 
-ext4 与 NTFS 共用同一套子命令，走的就是 `@vfs`：
+[构建脚本](tools/build_demo.sh) 生成 `docs/demo/api.wasm`、`api.js` 和 `samples.js`。内置的 NTFS 样本约 22 KiB，ext4 样本为 16 MiB，后者用 gzip 压缩后嵌入。只需查看现有演示文件时可以省略构建步骤。
 
-```
-moonfs ls testdata/ext4.img /
-moonfs stat testdata/ext4.img /big.bin
-moonfs export testdata/ext4.img /big.bin out.bin
-```
+[加载器](docs/demo/moonfs.js) 先初始化 [wasm-gc 入口](web/wasm)，失败时加载 [JS 入口](web/api/api.mbt)。前者用 base64 字符串传递字节，后者接收 `Uint8Array`。页面等待 `moonfsReady` 后再打开示例，页脚显示实际后端。两个入口都调用 `web/core` 并返回 JSON 字符串。
 
-能读什么、边界在哪，见上面的支持矩阵与「ext4 验证方式」。
+| 接口 | 返回信息 |
+| --- | --- |
+| `moonfsDescribe(bytes)` | 可读卷、原分区号、起始 LBA、根目录及诊断。裸卷分区号为 `null` |
+| `moonfsList(bytes, volume, path)` | 目录项。不存在或读取失败时 `ok=false`，空目录成功返回空数组 |
+| `moonfsRead(bytes, volume, path, max)` | 逻辑长度、实际显示字节数、文本或十六进制。页面请求 8192 B，整数 `max` 省略或非正时取 4096 B，最多 65536 B |
 
-命令行：
+通过 `moonfs.js` 调用时，`volume` 取自 `moonfsDescribe` 返回的卷序号 `i`。两个后端都会先检查非负整数和 32 位有符号数上限，再由 VFS 按镜像中的实际卷数校验。错误返回 `ok=false`，不会改选默认卷。
 
-```
-moonfs info <image>                 卷几何、NTFS 版本与分区数
-moonfs partitions <image>           分区表条目
-moonfs ls <image> [path]            列目录
-moonfs stat <image> <path>          单个条目：大小、占用、类型、权限、标记
-moonfs cat <image> <path>[:stream]  输出默认流或命名数据流
-moonfs streams <image> <path>       列出命名数据流（ADS）
-moonfs export <image> <path> <out>  把文件解出到本地
-```
+## 测试与复现
 
-所有子命令都接受 `--volume <n>`，按 `info` 列出的 `#` 号取卷（默认 0）。一块镜像里同时有 NTFS 与 ext4 分区时，同一套参数只需换卷号：
+### 编译和回归
 
-```
-moonfs ls testdata/mixed-gpt.img /                        # #0，NTFS
-moonfs stat testdata/mixed-gpt.img /big.bin --volume 1    # #1，ext4
+```sh
+moon check --deny-warn
+moon test --target native --deny-warn
+moon test --target wasm --deny-warn
+moon test --target wasm-gc --deny-warn
+moon test --target js --deny-warn
+moon fmt --check
 ```
 
-`ls` 对压缩文件同时显示逻辑大小与占用大小。下面是**真实 Windows 卷**上的输出（wasm-gc 后端）：
+`moon.mod` 的默认目标为 `wasm`。原生构建需要本机 C 工具链，Windows 可使用具备工具链的 WSL 环境。当前源码共 101 项 MoonBit 测试，含 [9 项 VFS 基础测试](tests/e2e/vfs_test.mbt) 和 [4 项卷与错误回归](tests/e2e/volume_regression_test.mbt)。与 0.4.0 相比，0.4.1 新增的 14 项包括上述 4 项卷与错误回归，以及 [CLI 参数与权限](cmd/main/args_wbtest.mbt)、[NTFS 有效长度](src/ntfs/initialized_test.mbt) 和 [ext4 占用](src/ext4/usage_test.mbt)。
 
-```
-$ moonfs info testdata/win-ntfs.img
-image:      testdata/win-ntfs.img
-size:       24 MiB
-sectors:    49152 x 512 B
-partitions: 1
-  #0 ntfs 3.1  cluster=4096 B  mft_record=1024 B  index_record=4096 B  serial=5400-82D4
+以下独立检查需要 Python 3、Node.js、Bash 和 Chrome 或 Chromium。`CHROME_BIN` 可指定浏览器可执行文件。首次运行前先完成 `moon check` 以准备依赖。
 
-$ moonfs ls testdata/win-ntfs.img /
-$MFT                        262144 B
-big.txt                     204847 B       compressed (28672 B allocated)
-mixed.bin                   196608 B       compressed (12288 B allocated)
-plain.txt                   69 B           compressed (69 B allocated)
-small.txt                   4 B            compressed (4 B allocated)
-System Volume Information   0 B            dir
+```sh
+python tools/cli_regression.py --target js
+python tools/cli_regression.py --target native
+python tools/browser_smoke.py
+bash tools/build_demo.sh
+node tools/demo_smoke.js
+python tools/browser_smoke.py
 ```
 
-占用大小按 runlist 里非稀疏簇的合计算，与 `compact` 报告的一致。属性头里另有一个「按压缩单元取整的虚拟分配」（`big.txt` 上是 262144），照它显示会让压缩文件看起来比原文还占地方。
+- [CLI 回归](tools/cli_regression.py) 在临时文件上检查错误退出、文本与二进制、命名流、有效数据长度、分区空槽、逐卷导出，以及重建后的 GPT 主备头和表项 CRC。也可以传入 `--target wasm` 或 `--target wasm-gc`。
+- [Node 检查](tools/demo_smoke.js) 调用重建的 JS 接口，覆盖路径与根目录错误、单项损坏时的列表行为、卷号、符号链接、预览上限和超过 4 GiB 的逻辑稀疏文件。[Chrome 检查](tools/browser_smoke.py) 用本机 HTTP 服务分别验证默认 wasm-gc 和强制 JS 回退，包括冷启动、文件选择、目录点击、混合卷切换、卷号溢出和预览长度。
+- [CI](.github/workflows/ci.yml) 显式测试四个编译目标，检查非零测试数和零失败。它还比对 JS 与 wasm-gc 的选定命令和示例输出，检查导出字节及 `$AttrDef` 的固定 SHA-256。演示文件在重建前后都经过 Chrome 检查。功能失败会中止任务，跨平台构建的文件差异只产生警告。
 
-三个后端构建与测试：
+### 镜像与预期结果
 
-```
-moon check
-moon test
-moon test --target js
-moon test --target wasm-gc
-```
+| 样本 | 来源与检查点 |
+| --- | --- |
+| `synth-ntfs.img` | [合成脚本](tools/make_test_image.py)。六个文件覆盖常驻、非常驻、LZNT1、稀疏和跨记录数据。`split.bin` 与 `deep.bin` 的属性列表分别为常驻和非常驻，均核对完整 2000 B |
+| `synth-mft-split.img` | [分段 MFT 脚本](tools/make_split_mft_image.py)。根目录在第二段，另有重解析点和带 EFS 标志的样本 |
+| `win-ntfs.img` | [Windows 制作记录](docs/verification-windows.md)。24 MiB，MBR 分区从 LBA 128 开始。[端到端测试](tests/e2e/windows_test.mbt) 逐字节验证 Windows 写入和压缩的文件 |
+| `mbr-ntfs.img` | 仅 2048 B，含分区表和 NTFS 引导扇区，缺少完整 MFT。`info` 显示 1 个分区、0 个可读卷 |
+| `ext4.img` | 16 MiB，由 [e2fsprogs 脚本](tools/make_ext4_image.sh) 建卷、写文件及重排目录，覆盖下表场景 |
+| `mixed-gpt.img` | 16837632 B，约 16.06 MiB。由 [混合镜像脚本](tools/make_mixed_image.py) 拼接 `synth-ntfs.img` 与 `ext4.img`，主、备表项数组分别从 LBA 2 和 32853 开始 |
 
-## 浏览器 demo
+| ext4 路径 | 预期结果 |
+| --- | --- |
+| `/hello.txt` | `hello, moonfs\n`，14 B，模式 `0644 (-rw-r--r--)` |
+| `/big.bin` | 300000 B，洞内为零，洞外逐字节匹配生成图案 |
+| `/sparse.bin` | 100000 B，数据占用 0 B，标记稀疏，内容全零 |
+| `/unwritten.bin` | 40000 B，占用 40960 B，预分配且未初始化，内容全零，无稀疏标记 |
+| `/sub/nested.txt` | 文件长 100 B，父目录模式 `0755 (drwxr-xr-x)` |
+| `/link.txt` | 快符号链接，目标为 `target-of-link`，14 B，无末尾换行 |
+| `/many` | htree 目录，VFS 与 CLI 列出 400 个子项，不计 `.` 和 `..` |
 
-**两个后端都在，页面默认用 wasm-gc。**
-
-| 包 | 后端 | 怎么暴露 | 产物 |
-| --- | --- | --- | --- |
-| `web/core` | 不限 | `pub fn describe` / `list` / `read` | — |
-| `web/wasm` | wasm-gc | `link.wasm-gc.exports` + `use-js-builtin-string` | `api.wasm`（67 KB） |
-| `web/api` | js | `extern "js"` 挂到 `globalThis` | `api.js` |
-
-三个函数的实现只有一份（`web/core`），两个入口只差"字节怎么过边界"：js 直接收 `Uint8Array`，wasm-gc 里 `Bytes` 是 GC 堆数组、JS 构造不了，所以约定用 base64 字符串传，进去再解码。
-
-`moonfs.js` 负责选后端：先试 wasm-gc，浏览器不支持 js-string builtins 时退回 js，页面代码不用改。`selftest.html` 是不用人操作的自检页，CI 用 headless Chrome 打开它，断言输出里有 `"backend": "wasm-gc"` —— 也就是说"wasm-gc 入口可用"这件事在 CI 里是跑出来的，不是写在文档里的。
-
-`docs/demo/` 是个纯静态页面，没有服务端。页面只认三个函数：`moonfsDescribe`（探测卷 + 根目录）、`moonfsList`（列子目录）、`moonfsRead`（读文件头，文本或十六进制）。三个都是无状态的——每次调用都从字节重新解析，页面因此不会和解析器持有的中间状态产生分歧。
-
-- 产物：`bash tools/build_demo.sh`——编译两个后端（`api.wasm` + `api.js`）、拷进 `docs/demo/`、把两块示例镜像塞进 `samples.js`。CI 会在构建后比对 `git diff`，产物与源码不同步就红
-- 命令行复核：`node tools/demo_smoke.js` 用 node 跑**同一份** JS 产物，断言三块镜像的卷、目录与内容；CI 里连着跑，页面要是坏了构建就红
-
-## 验证方式
-
-正确性不靠"看起来对"：
-
-- **在真实 Windows 卷上验证。** `testdata/win-ntfs.img` 是 Windows 自己造出来的 NTFS 3.1 卷：`tools/make_windows_image.ps1` 用 `diskpart` 建固定 VHD、`format fs=ntfs` 格式化、写入四个文件、`compact /c` 施加真正的 LZNT1 压缩，再截掉 VHD 尾部 512 字节 footer 得到裸镜像。`tests/e2e/windows_test.mbt` 把四个文件的内容**在测试里重新算出来**逐字节比对，其中 `big.txt` 是 79 字节一行的 2593 次重复、经 LZNT1 压缩后只剩 28672 字节。
-- **算法单独钉死。** LZNT1 解压是纯函数，测试里内嵌了一段**从上面那块 Windows 卷里切出来的压缩块**（419 字节负载，还原 4096 字节）。这一条来自一次真实事故：早期实现把短语的"长度位/距离位"写死成 4/12 分栏，而合成镜像的编码器犯了同一个错，两边互相印证、测试全绿——直到真实数据进来才暴露。真实向量现在钉住了这个位置。
-- **镜像可重放。** `testdata/synth-ntfs.img` 由 `tools/make_test_image.py` 生成，22 KiB 的 NTFS 3.1 裸卷，根目录下六个文件，覆盖常驻、非常驻多段、LZNT1 压缩、稀疏、跨记录合并（列表常驻）、跨记录合并（列表非常驻）六条数据路径。评审可以重跑脚本并比对字节，不必相信一个来路不明的二进制。
-- **跨记录属性的样本。** `split.bin` 的 `$DATA` 被拆成两段、分放在两条 MFT 记录和两个不相邻的簇上，靠常驻的 `$ATTRIBUTE_LIST` 串起来；`deep.bin` 更进一步，列表自己也搬到簇上，成为非常驻属性。只读主记录不会报错——会给出一半内容，所以两条都断言 2000 字节全对。
-- **MFT 自身被拆段。** `testdata/synth-mft-split.img` 由 `tools/make_split_mft_image.py` 生成：`$MFT` 的 `$DATA` 分成 LCN 10..17 与 20..27 两段，列表非常驻，根目录记录 5 与文件记录 6 都在第二段里。要读它们必须先解开「读扩展记录要 MFT、MFT 布局又在 MFT 里」这个循环——列表带着自己的 runlist，按普通数据读即可。回退修复后这条测试会报 `MFT runs = 1`。同一镜像里还有一个 `secret.bin`（EFS 加密标志）：读取必须抛 `Encrypted` 并带上路径，测试断言返回零字节——把密文当内容返回会让调用方以为读成功了。
-- **命名数据流与重解析点。** `hello.txt` 上挂了一个 `:meta` 流：`streams` 要列出来、`cat /hello.txt:meta` 要读出 9 字节，而默认流仍是 14 字节——两件事都得对。`link.txt` 是指向 `\??\C:\Windows\notepad.exe` 的符号链接，那个文件不在镜像里：`ls` 标 `reparse:symlink`，`cat` 必须报错并给出目标，不能返回 0 字节冒充空文件。
-- **卷抽象不是摆设。** `tests/e2e/vfs_test.mbt` 用同一组调用打两种文件系统：`read` / `stat` / `list` 在 ext4 与 NTFS 上语义相同，差异只出现在该出现的地方——ext4 的 `streams` 返回空表而不是报错，符号链接只交出目标不跟随。`stat` 的 `allocated` 在 ext4 上按 extent 覆盖的块算，`big.bin` 63 块、`unwritten.bin` 10 块、`sparse.bin` 0 块，三个数分别对应洞、未初始化段与空 extent 树；只看内容全是零的话，后两者会"碰巧通过"。
-- **跨后端一致。** 同一套端到端断言（`tests/e2e`）在 native / JS / wasm-gc 三个后端各跑一遍。CI 还会在 wasm-gc 下真正执行 `export`，把解出的内容与生成器写入的值逐字节比对——如果压缩解压只在 native 正确，这一步会挂。
-- **CLI 输出跨后端逐行比对。** `ls` 与 `info` 在 wasm-gc 与 js 下各跑一次，`diff` 必须为空。这条不是形式主义：js 的 `process.argv` 会把解释器与脚本路径带进来，早先的 `main` 假定子命令固定在 `argv[1]`，在 js 上第一条命令就报 `unknown command`，而 wasm-gc 一切正常——不比对就发现不了。
-- **版本号来自磁盘，不是常量。** `$VOLUME_INFORMATION` 读出来的 3.1 在合成镜像与真实 Windows 卷上都要成立；后者是 Windows 自己写的值。
-- **与外部实现对照。** `compact` 报告 `big.txt` 占用 28672 字节、`mixed.bin` 占用 12288 字节，与本项目从 runlist 算出的物理占用一致；`ls` 的逻辑大小、压缩标志也与 Windows 侧写入的值一致。
+如需重新制作样本，在 Linux 或 WSL 中用 `bash tools/make_ext4_image.sh` 生成 ext4 卷，再用 `python3 tools/make_mixed_image.py` 更新混合镜像。这些命令会重写相应的样本文件，建议在单独的源码副本中运行。ext4 的 UUID 和时间等字段可随生成环境变化。仅运行测试无需重建样本。
 
 ## 参考与许可
 
-本项目为原创实现，依据公开规范编写：
-
-- NTFS 结构：[linux-ntfs 文档](https://flatcap.github.io/linux-ntfs/ntfs/) 与 Microsoft `[MS-FSCC]` / `[MS-DOS]` 公开规范
-- LZNT1 压缩算法：`[MS-XCA]` 中的 LZNT1 规范
-- ext4 结构：Linux 内核 `Documentation/filesystems/ext4/`
-- 设计上参考了 Rust `ntfs` crate（MIT）与 `ext4-view` 的模块划分思路，**未复制其代码**
-
-FAT12/16/32 不在本项目范围内，已有 [`chenliyi-cly/moonfat`](https://mooncakes.io/docs/chenliyi-cly/moonfat) 实现，后续通过统一的卷接口对接。
-
-Apache License 2.0，见 [LICENSE](LICENSE)。
+结构解析参考 [linux-ntfs 文档](https://flatcap.github.io/linux-ntfs/ntfs/)、Microsoft `[MS-FSCC]`、`[MS-DOS]`、`[MS-XCA]` 与 [Linux 内核 ext4 文档](https://docs.kernel.org/filesystems/ext4/)。模块划分借鉴 Rust `ntfs` 和 `ext4-view` 的设计思路。项目为原创 MoonBit 实现，按 [Apache License 2.0](LICENSE) 发布。

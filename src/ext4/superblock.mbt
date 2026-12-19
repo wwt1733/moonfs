@@ -32,14 +32,6 @@ const SUPERBLOCK_OFFSET : Int64 = 1024
 /// 超级块结构的固定长度。
 const SUPERBLOCK_SIZE : Int64 = 1024
 
-// ---- s_feature_compat：旧实现不认识也能安全读写 ----
-
-///|
-
-///|
-
-///|
-
 // ---- s_feature_incompat：不认识就不能读 ----
 
 ///|
@@ -61,25 +53,15 @@ const INCOMPAT_FLEX_BG : Int64 = 0x0200
 const INCOMPAT_EA_INODE : Int64 = 0x0400
 
 ///|
-const INCOMPAT_CSUM_SEED : Int64 = 0x1000
+/// https://docs.kernel.org/filesystems/ext4/super.html
+/// 0x1000 是 DIRDATA，0x10000 是 ENCRYPT，不能把它们当成其他特性。
+const INCOMPAT_CSUM_SEED : Int64 = 0x2000
 
 ///|
-
-///|
-
-///|
-
-///|
-const INCOMPAT_CASEFOLD : Int64 = 0x10000
+const INCOMPAT_ENCRYPT : Int64 = 0x10000
 
 ///|
 const INCOMPAT_RECOVER : Int64 = 0x0004
-
-///|
-
-///|
-
-///|
 
 ///|
 /// 本库敢读的 incompat 位集合。
@@ -89,13 +71,14 @@ const INCOMPAT_RECOVER : Int64 = 0x0004
 /// 映射），按"最接近的布局"去猜会读出错误内容而不报错——那比直接
 /// 拒绝危险得多。
 const INCOMPAT_SUPPORTED : Int64 = INCOMPAT_FILETYPE |
+  INCOMPAT_RECOVER |
   INCOMPAT_EXTENTS |
   INCOMPAT_64BIT |
   INCOMPAT_FLEX_BG |
   INCOMPAT_MMP |
   INCOMPAT_EA_INODE |
   INCOMPAT_CSUM_SEED |
-  INCOMPAT_CASEFOLD
+  INCOMPAT_ENCRYPT
 
 // ---- s_feature_ro_compat：只读挂载时可以忽略的 ----
 
@@ -140,8 +123,6 @@ pub(all) struct Superblock {
   /// 自洽。但这个标志要暴露出去——调用方有权知道读到的可能不是最新状态。
   needs_recovery : Bool
 }
-
-///|
 
 ///|
 fn rd_u16(buf : Bytes, off : Int32) -> Int64 raise Ext4Error {
@@ -222,7 +203,14 @@ pub fn parse_superblock(
   // 没有位取反运算符时，0xFFFFFFFF - x 等价于 x 在 32 位内的补
   let unknown = feature_incompat & (0xFFFFFFFFL - INCOMPAT_SUPPORTED)
   if unknown != 0L {
-    raise UnsupportedFeature(feature="incompat 0x" + hex32(unknown))
+    let name = match unknown {
+      0x10L => "META_BG"
+      0x1000L => "DIRDATA"
+      0x8000L => "INLINE_DATA"
+      0x20000L => "CASEFOLD"
+      _ => "incompat"
+    }
+    raise UnsupportedFeature(feature=name + " 0x" + hex32(unknown))
   }
 
   let log_block_size = rd_u32(raw, 0x18)
@@ -317,13 +305,9 @@ pub fn parse_superblock(
 ///|
 /// 32 位十六进制，用于错误信息里指出是哪一位不认识。
 fn hex32(value : Int64) -> String {
-  let digits = "0123456789abcdef"
   let mut out = ""
-  let mut shift = 28
-  while shift >= 0 {
-    let nibble = (value >> shift) & 0xF
-    out = out + digits[nibble.to_int()].to_string()
-    shift = shift - 4
+  for shift in [24, 16, 8, 0] {
+    out = out + ((value >> shift) & 0xFFL).to_int().to_byte().to_hex()
   }
   out
 }

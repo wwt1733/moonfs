@@ -59,8 +59,8 @@ pub fn parse_attribute_list(
 /// 把同类型同名的多个段合成一个属性。
 ///
 /// 段之间按 `lowest_vcn` 递增排列，runlist 直接首尾相接——每段的 VCN 已经
-/// 是绝对值，接起来就是完整的虚拟簇映射。`data_size` 取各段的最大值：
-/// 只有起始段（`lowest_vcn == 0`）的那个才是文件真实长度，其余段可能写 0。
+/// 是绝对值，接起来就是完整的虚拟簇映射。逻辑长度和有效数据长度只在
+/// 起始段有效，扩展记录里的同名字段不能覆盖起始段。
 fn combine_extents(extents : Array[Attribute]) -> Attribute {
   let ordered : Array[Attribute] = []
   for e in extents {
@@ -72,19 +72,11 @@ fn combine_extents(extents : Array[Attribute]) -> Attribute {
   }
   let proto = ordered[0]
   let runs : Array[Run] = []
-  let mut data_size = 0L
-  let mut initialized = 0L
   let mut allocated = 0L
   let mut highest = 0L
   for e in ordered {
     for run in e.runs {
       runs.push(run)
-    }
-    if e.data_size > data_size {
-      data_size = e.data_size
-    }
-    if e.initialized_size > initialized {
-      initialized = e.initialized_size
     }
     allocated = allocated + e.allocated_size
     if e.highest_vcn > highest {
@@ -95,8 +87,6 @@ fn combine_extents(extents : Array[Attribute]) -> Attribute {
     ..proto,
     lowest_vcn: 0L,
     highest_vcn: highest,
-    data_size,
-    initialized_size: initialized,
     allocated_size: allocated,
     runs,
   }
@@ -149,6 +139,16 @@ pub fn load_attributes(
   mft : Mft,
   number : Int64,
 ) -> Array[Attribute] raise NtfsError {
+  load_record(img, vol, mft, number).1
+}
+
+///|
+fn load_record(
+  img : @block.Image,
+  vol : Volume,
+  mft : Mft,
+  number : Int64,
+) -> (RecordHeader, Array[Attribute]) raise NtfsError {
   let label = "MFT record " + number.to_string()
   let raw = mft.read_record(img, number)
   let fixed = apply_fixup(raw, vol.bytes_per_sector, label)
@@ -156,7 +156,7 @@ pub fn load_attributes(
   let base = parse_attributes(fixed, header.used_size)
   let list = match find_attribute(base, ATTR_ATTRIBUTE_LIST) {
     Some(attr) => attr
-    None => return base
+    None => return (header, base)
   }
   // 列表本身也可能是非常驻的：属性项多到一条记录装不下时，NTFS 把列表
   // 搬到簇上，runlist 留在主记录里。既然 runlist 在手，就当普通数据读，
@@ -200,5 +200,5 @@ pub fn load_attributes(
       }
     }
   }
-  merge_extents(collected)
+  (header, merge_extents(collected))
 }

@@ -23,158 +23,134 @@ pub fn describe(data : Bytes) -> String {
         "无法把这个文件当成磁盘镜像：长度或扇区大小不合法",
       )
   }
-  let found = @vfs.detect(img)
-  if found.is_empty() {
+  let scan = @vfs.scan(img)
+  if scan.volumes.is_empty() {
+    if scan.issues.get(0) is Some(err) {
+      return err_json(@vfs.describe_error(err))
+    }
     return err_json(
       "没有找到 NTFS 或 ext4 卷。支持裸卷与 MBR / GPT 分区表镜像。",
     )
   }
-  let mut out = "{\"ok\":true,\"size\":" +
-    img.size().to_string() +
-    ",\"volumes\":["
-  for i, vol in found {
-    if i > 0 {
-      out = out + ","
+  let volumes : Array[Json] = []
+  for i, vol in scan.volumes {
+    let mut root_error = ""
+    let root = entries_json(vol, "/") catch {
+      err => {
+        root_error = @vfs.describe_error(err)
+        if scan.volumes.length() == 1 {
+          return err_json(root_error)
+        }
+        Json::null()
+      }
     }
-    out = out +
-      "{\"i\":" +
-      i.to_string() +
-      ",\"start\":" +
-      vol.start_lba.to_string() +
-      ",\"fs\":" +
-      quote(vol.kind()) +
-      ",\"label\":" +
-      quote(vol.describe()) +
-      ",\"root\":" +
-      entries_json(vol, "/") +
-      "}"
+    volumes.push({
+      "i": @json.to_json(i),
+      "start": Json::number(vol.start_lba.to_double()),
+      "partition": match scan.partition_index(vol) {
+        Some(index) => @json.to_json(index)
+        None => Json::null()
+      },
+      "fs": @json.to_json(vol.kind()),
+      "label": @json.to_json(vol.describe()),
+      "note": @json.to_json(vol.notes()),
+      "root": root,
+      "root_error": @json.to_json(root_error),
+    })
   }
-  out + "]}"
+  let warnings = scan.issues.map(fn(err) { @vfs.describe_error(err) })
+  let result : Json = {
+    "ok": true,
+    "size": Json::number(img.size().to_double()),
+    "volumes": Json::array(volumes),
+    "warnings": @json.to_json(warnings),
+  }
+  result.stringify()
 }
 
 ///|
-/// 列出某个目录。`path` 用 `/` 分隔，根目录传 `/`。
+/// 列出某个目录。解析失败必须区别于空目录。
 pub fn list(data : Bytes, volume : Int32, path : String) -> String {
   let img = @block.Image::from_bytes(data) catch {
     _ => return err_json("镜像不合法")
   }
-  let found = @vfs.detect(img)
-  let vol = match nth(found, volume) {
-    None => return err_json("卷序号越界")
-    Some(v) => v
+  let vol = @vfs.scan(img).volume(volume) catch {
+    err => return err_json(@vfs.describe_error(err))
   }
-  "{\"ok\":true,\"path\":" +
-  quote(path) +
-  ",\"entries\":" +
-  entries_json(vol, path) +
-  "}"
+  let entries = entries_json(vol, path) catch {
+    err => return err_json(@vfs.describe_error(err))
+  }
+  let result : Json = {
+    "ok": true,
+    "path": @json.to_json(path),
+    "entries": entries,
+  }
+  result.stringify()
 }
 
 ///|
-/// 读一个文件的头部 `max` 字节。文本原样给，二进制给十六进制。
+/// 预览文件前缀。文件逻辑大小来自元数据，仅读取预览所需的块或压缩单元。
 pub fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String {
   let img = @block.Image::from_bytes(data) catch {
     _ => return err_json("镜像不合法")
   }
-  let found = @vfs.detect(img)
-  let vol = match nth(found, volume) {
-    None => return err_json("卷序号越界")
-    Some(v) => v
-  }
-  let cap = if max <= 0 { 4096 } else if max > 65536 { 65536 } else { max }
-  let body = vol.read(path) catch {
+  let vol = @vfs.scan(img).volume(volume) catch {
     err => return err_json(@vfs.describe_error(err))
   }
-  let total = body.length()
-  let shown = if total > cap { cap } else { total }
-  let head = @binio.slice(body, 0, shown) catch { _ => body }
-  let payload = if looks_text(head) {
-    ("text", quote(@utf8.decode_lossy(head)))
-  } else {
-    ("binary", quote(hex(head)))
+  let cap = if max <= 0 { 4096 } else if max > 65536 { 65536 } else { max }
+  let (head, total) = vol.read_prefix(path, cap.to_int64()) catch {
+    err => return err_json(@vfs.describe_error(err))
   }
-  "{\"ok\":true,\"size\":" +
-  total.to_string() +
-  ",\"shown\":" +
-  shown.to_string() +
-  ",\"kind\":\"" +
-  payload.0 +
-  "\",\"data\":" +
-  payload.1 +
-  "}"
+  let (kind, payload) = match preview_text(head) {
+    Some(text) => ("text", text)
+    None => ("binary", hex(head))
+  }
+  let result : Json = {
+    "ok": true,
+    "size": Json::number(total.to_double()),
+    "shown": @json.to_json(head.length()),
+    "kind": @json.to_json(kind),
+    "data": @json.to_json(payload),
+  }
+  result.stringify()
 }
 
-// ---------------------------------------------------------------------------
-// 目录项
-// ---------------------------------------------------------------------------
-
 ///|
-/// 目录项的 JSON。字段压到一个字母是为了让页面少解析一点，不是随手起的：
-/// `n` name / `s` size / `d` directory。
-fn entries_json(vol : @vfs.Volume, path : String) -> String {
-  let entries = vol.list(path) catch { _ => return "[]" }
-  let mut out = "["
-  for i, entry in entries {
-    if i > 0 {
-      out = out + ","
-    }
-    out = out +
-      "{\"n\":" +
-      quote(entry.name) +
-      ",\"s\":" +
-      entry.size.to_string() +
-      ",\"d\":" +
-      entry.directory.to_string() +
-      "}"
+fn entries_json(vol : @vfs.Volume, path : String) -> Json raise @vfs.VfsError {
+  let out : Array[Json] = []
+  for entry in vol.list(path) {
+    out.push({
+      "n": @json.to_json(entry.name),
+      "s": Json::number(entry.size.to_double()),
+      "d": @json.to_json(entry.directory),
+    })
   }
-  out + "]"
-}
-
-// ---------------------------------------------------------------------------
-// 小工具
-// ---------------------------------------------------------------------------
-
-///|
-fn nth(found : Array[@vfs.Volume], i : Int32) -> @vfs.Volume? {
-  if i < 0 || i >= found.length() {
-    return None
-  }
-  Some(found[i])
+  Json::array(out)
 }
 
 ///|
 fn err_json(msg : String) -> String {
-  "{\"ok\":false,\"error\":" + quote(msg) + "}"
+  let result : Json = { "ok": false, "error": @json.to_json(msg) }
+  result.stringify()
 }
 
 ///|
-fn quote(s : String) -> String {
-  let a = s.replace_all(old="\\", new="\\\\")
-  let b = a.replace_all(old="\"", new="\\\"")
-  let c = b.replace_all(old="\n", new="\\n")
-  let d = c.replace_all(old="\r", new="\\r")
-  let e = d.replace_all(old="\t", new="\\t")
-  "\"" + e + "\""
-}
-
-///|
-/// 二进制还是文本：出现 NUL 一律算二进制，控制字符超过 5% 也算。
-fn looks_text(data : Bytes) -> Bool {
-  let n = data.length()
-  if n == 0 {
-    return true
-  }
+/// 无效 UTF-8（含截在多字节字符中间的预览）回退到十六进制，保留原字节。
+fn preview_text(data : Bytes) -> String? {
   let mut bad = 0
   for b in data {
     let v = b.to_int()
     if v == 0 {
-      return false
+      return None
     }
     if v < 0x09 || (v > 0x0D && v < 0x20) {
-      bad = bad + 1
+      bad += 1
     }
   }
-  bad * 20 <= n
+  if bad * 20 > data.length() {
+    return None
+  }
+  Some(@utf8.decode(data) catch { _ => return None })
 }
 
 ///|
