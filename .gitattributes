@@ -1,0 +1,6 @@
+*.img binary
+*.wasm binary
+*.sh text eol=lf
+docs/demo/api.js text eol=lf linguist-generated=true
+docs/demo/api.wasm linguist-generated=true
+docs/demo/samples.js text eol=lf linguist-generated=true

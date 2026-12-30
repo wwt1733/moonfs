@@ -3,16 +3,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import queue
-import re
 import shutil
 import subprocess
 import tempfile
 import threading
 from urllib.parse import urlsplit
 
+from demo_assets import DEMO, VERSION, asset_version
+
 TOOLS = Path(__file__).resolve().parent
-VERSION = re.search(r'^version\s*=\s*"([^"]+)"', (TOOLS.parent / "moon.mod").read_text(encoding="utf-8"), re.M)[1]
-DEMO = TOOLS.parent / "docs" / "demo"
+ASSET_VERSION = asset_version()
 FILES = {"selftest.html", "index.html", "api.js", "api.wasm", "moonfs.js", "samples.js"}
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript",
          ".wasm": "application/wasm", ".img": "application/octet-stream"}
@@ -39,8 +39,8 @@ class Handler(BaseHTTPRequestHandler):
         elif name == "mixed-gpt.img":
             source = TOOLS.parent / "testdata" / name
         elif name in FILES and url.path != "/js/api.wasm":
-            if name.endswith((".js", ".wasm")) and url.query != "v=" + VERSION:
-                self.send_error(404, "Expected asset version " + VERSION)
+            if name.endswith((".js", ".wasm")) and url.query != "v=" + ASSET_VERSION:
+                self.send_error(404, "Expected asset version " + ASSET_VERSION)
                 return
             source = DEMO / name
         else:

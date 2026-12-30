@@ -11,12 +11,15 @@ set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
-export PATH="$HOME/.moon/bin:$PATH"
+# 优先使用正在验证的工具链，避免覆盖调用者选择的 rc3 或后续版本。
+if ! command -v moon >/dev/null 2>&1; then
+  export PATH="${MOON_TOOLCHAIN_ROOT:-${MOON_HOME:-$HOME/.moon}}/bin:$PATH"
+fi
 
-moon build web/wasm --target wasm-gc --release
+moon build web/wasm --target wasm-gc --release --deny-warn
 cp _build/wasm-gc/release/build/web/wasm/wasm.wasm docs/demo/api.wasm
 
-moon build web/api --target js --release
+moon build web/api --target js --release --deny-warn
 cp _build/js/release/build/web/api/api.js docs/demo/api.js
 
 # Windows 的 python3 可能只是商店占位程序，检查解释器能否实际执行。
@@ -25,21 +28,6 @@ if python -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1
 else
   python3_bin=python3
 fi
-"$python3_bin" - <<'PY'
-import base64, gzip, io
-
-ntfs = base64.b64encode(open("testdata/synth-ntfs.img", "rb").read()).decode()
-# GzipFile 固定时间戳和 OS 字段，避免平台改变 gzip 头。
-buffer = io.BytesIO()
-with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=9, mtime=0) as gz:
-    with open("testdata/ext4.img", "rb") as image:
-        gz.write(image.read())
-ext4 = base64.b64encode(buffer.getvalue()).decode()
-with io.open("docs/demo/samples.js", "w", encoding="utf-8", newline="\n") as f:
-    f.write("// 由 tools/build_demo.sh 生成，不要手改。\n")
-    f.write("// ntfs 是原始字节的 base64；ext4gz 是 gzip 之后再做 base64（16 MiB 压到几十 KB）。\n")
-    f.write("window.SAMPLES = {\n  ntfs: \"%s\",\n  ext4gz: \"%s\"\n};\n" % (ntfs, ext4))
-print("samples.js: ntfs %d chars, ext4gz %d chars" % (len(ntfs), len(ext4)))
-PY
+"$python3_bin" -B tools/demo_assets.py
 
 ls -la docs/demo/

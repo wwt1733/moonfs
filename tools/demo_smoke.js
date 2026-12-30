@@ -68,6 +68,9 @@ console.log("win-ntfs.img（MBR 分区内的卷）");
   const body = read("testdata/win-ntfs.img", 0, "/big.txt", 32);
   check("压缩文件按请求解出 32 B", body.ok && body.size === 204847 && body.shown === 32 &&
     body.data === "moonfs compression fixture line -".slice(0, 32), JSON.stringify(body));
+  const empty = read("testdata/win-ntfs.img", 0, "/$Extend/$RmMetadata/$Repair", 32);
+  check("空的非常驻文件可预览", empty.ok && empty.size === 0 && empty.shown === 0 &&
+    empty.data === "", JSON.stringify(empty));
   const secret = read("testdata/synth-mft-split.img", 0, "/secret.bin", 16);
   check("EFS 文件明确报错", secret.ok === false && /encrypt/i.test(secret.error), JSON.stringify(secret));
 }
