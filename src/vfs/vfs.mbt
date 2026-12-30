@@ -184,6 +184,23 @@ pub fn Volume::list(
   self : Volume,
   path : String,
 ) -> Array[Entry] raise VfsError {
+  self.list_with_status(path).map(fn(item) { item.entry })
+}
+
+///|
+/// 单个目录项的读取结果。issue 非空时 entry 仅用于辨认名称、底层编号与
+/// 目录提示，大小和标记可能是索引值或占位值。需要精确元数据时使用 stat。
+pub struct ListedEntry {
+  entry : Entry
+  issue : VfsError?
+}
+
+///|
+/// 和 list 保持相同的顺序与容错策略，同时保留逐条诊断。
+pub fn Volume::list_with_status(
+  self : Volume,
+  path : String,
+) -> Array[ListedEntry] raise VfsError {
   match self.fs {
     Ntfs(vol, mft) => list_ntfs(self.img, vol, mft, path)
     Ext4(sb) => list_ext4(self.img, sb, path)
@@ -323,14 +340,14 @@ fn list_ntfs(
   vol : @ntfs.Volume,
   mft : @ntfs.Mft,
   path : String,
-) -> Array[Entry] raise VfsError {
+) -> Array[ListedEntry] raise VfsError {
   let number = resolve_ntfs(img, vol, mft, path)
   let raw = @ntfs.list_directory(img, vol, mft, number) catch {
     WrongType(_) if number != 5L =>
       raise Unsupported(reason=path + " is not a directory")
     err => raise Corrupt(reason=@ntfs.describe_error(err))
   }
-  let out : Array[Entry] = []
+  let out : Array[ListedEntry] = []
   for e in raw {
     // "." 与 ".." 是目录自引用，不是子项
     if e.name == "." || e.name == ".." {
@@ -347,51 +364,29 @@ fn entry_of_ntfs(
   vol : @ntfs.Volume,
   mft : @ntfs.Mft,
   e : @ntfs.DirEntry,
-) -> Entry {
-  // stat_record 会再解一遍记录；失败就退回目录项自带的字段，
-  // 宁可少几个标记，也不要因为一条坏记录让整个 ls 失败。
-  let mut size = e.logical_size
-  let mut allocated = e.allocated_size
-  let mut directory = e.is_directory()
-  let mut compressed = false
-  let mut sparse = false
-  let mut encrypted = false
-  match stat_or_none(img, vol, mft, e.record_number) {
-    Some(info) => {
-      size = info.logical_size
-      allocated = info.allocated_size
-      directory = info.is_directory
-      compressed = info.compressed
-      sparse = info.sparse
-      encrypted = info.encrypted
-    }
-    None => ()
+) -> ListedEntry {
+  // 个别记录损坏时，目录索引里仍有名称和大小提示。
+  let entry = ntfs_entry(img, vol, mft, e.record_number, e.name) catch {
+    err =>
+      return {
+        issue: Some(err),
+        entry: {
+          name: e.name,
+          size: e.logical_size,
+          allocated: e.allocated_size,
+          directory: e.is_directory(),
+          symlink: false,
+          compressed: false,
+          sparse: false,
+          encrypted: false,
+          reparse: "",
+          link_target: "",
+          reference: "record " + e.record_number.to_string(),
+          mode: 0,
+        },
+      }
   }
-  let mut reparse = ""
-  let mut link_target = ""
-  let mut symlink = false
-  match reparse_or_none(img, vol, mft, e.record_number) {
-    Some(rp) => {
-      reparse = rp.kind
-      symlink = rp.kind == "symlink"
-      link_target = rp.print_name
-    }
-    None => ()
-  }
-  {
-    name: e.name,
-    size,
-    allocated,
-    directory,
-    symlink,
-    compressed,
-    sparse,
-    encrypted,
-    reparse,
-    link_target,
-    reference: "record " + e.record_number.to_string(),
-    mode: 0,
-  }
+  { entry, issue: None, }
 }
 
 ///|
@@ -402,13 +397,28 @@ fn stat_ntfs(
   path : String,
 ) -> Entry raise VfsError {
   let number = resolve_ntfs(img, vol, mft, path)
+  ntfs_entry(img, vol, mft, number, last_segment(path))
+}
+
+///|
+/// 列表和单项查询使用相同的元数据，只有前者可以降级到目录索引。
+fn ntfs_entry(
+  img : @block.Image,
+  vol : @ntfs.Volume,
+  mft : @ntfs.Mft,
+  number : Int64,
+  name : String,
+) -> Entry raise VfsError {
   let info = @ntfs.stat_record(img, vol, mft, number) catch {
     err => raise Corrupt(reason=@ntfs.describe_error(err))
   }
   let mut reparse = ""
   let mut link_target = ""
   let mut symlink = false
-  match reparse_or_none(img, vol, mft, number) {
+  let point = @ntfs.reparse_of(img, vol, mft, number) catch {
+    err => raise Corrupt(reason=@ntfs.describe_error(err))
+  }
+  match point {
     Some(rp) => {
       reparse = rp.kind
       symlink = rp.kind == "symlink"
@@ -417,7 +427,7 @@ fn stat_ntfs(
     None => ()
   }
   {
-    name: last_segment(path),
+    name,
     size: info.logical_size,
     allocated: info.allocated_size,
     directory: info.is_directory,
@@ -430,28 +440,6 @@ fn stat_ntfs(
     reference: "record " + number.to_string(),
     mode: 0,
   }
-}
-
-///|
-fn stat_or_none(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  number : Int64,
-) -> @ntfs.FileInfo? {
-  let info = @ntfs.stat_record(img, vol, mft, number) catch { _ => return None }
-  Some(info)
-}
-
-///|
-fn reparse_or_none(
-  img : @block.Image,
-  vol : @ntfs.Volume,
-  mft : @ntfs.Mft,
-  number : Int64,
-) -> @ntfs.ReparsePoint? {
-  let rp = @ntfs.reparse_of(img, vol, mft, number) catch { _ => return None }
-  rp
 }
 
 ///|
@@ -520,7 +508,7 @@ fn list_ext4(
   img : @block.Image,
   sb : @ext4.Superblock,
   path : String,
-) -> Array[Entry] raise VfsError {
+) -> Array[ListedEntry] raise VfsError {
   let dir = resolve_ext4(img, sb, path)
   if !dir.is_directory() && dir.number != 2L {
     raise Unsupported(reason=path + " is not a directory")
@@ -528,7 +516,7 @@ fn list_ext4(
   let raw = @ext4.list_directory(img, sb, dir) catch {
     err => raise ext4_error(err)
   }
-  let out : Array[Entry] = []
+  let out : Array[ListedEntry] = []
   for e in raw {
     if e.name == "." || e.name == ".." {
       continue
@@ -543,28 +531,44 @@ fn entry_of_ext4(
   img : @block.Image,
   sb : @ext4.Superblock,
   e : @ext4.DirEntry,
-) -> Entry {
+) -> ListedEntry {
   // 单个坏条目不能让兄弟项消失。只有列表允许降级，stat 会返回原始错误。
   let inode = @ext4.read_inode(img, sb, e.inode) catch {
-    _ =>
+    err =>
       return {
-        name: e.name,
-        size: 0L,
-        allocated: 0L,
-        directory: e.is_directory(),
-        symlink: false,
-        compressed: false,
-        sparse: false,
-        encrypted: false,
-        reparse: "",
-        link_target: "",
-        reference: "inode " + e.inode.to_string(),
-        mode: 0,
+        issue: Some(ext4_error(err)),
+        entry: {
+          name: e.name,
+          size: 0L,
+          allocated: 0L,
+          directory: e.is_directory(),
+          symlink: false,
+          compressed: false,
+          sparse: false,
+          encrypted: false,
+          reparse: "",
+          link_target: "",
+          reference: "inode " + e.inode.to_string(),
+          mode: 0,
+        },
       }
   }
-  let usage = @ext4.inode_usage(img, sb, inode) catch { _ => (0L, false) }
-  let target = link_target_ext4(img, sb, inode) catch { _ => "" }
-  ext4_entry(e.name, inode, usage, target)
+  let mut issue : VfsError? = None
+  let usage = @ext4.inode_usage(img, sb, inode) catch {
+    err => {
+      issue = Some(ext4_error(err))
+      (0L, false)
+    }
+  }
+  let target = link_target_ext4(img, sb, inode) catch {
+    err => {
+      if issue is None {
+        issue = Some(ext4_error(err))
+      }
+      ""
+    }
+  }
+  { entry: ext4_entry(e.name, inode, usage, target), issue, }
 }
 
 ///|

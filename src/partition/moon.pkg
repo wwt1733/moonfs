@@ -3,3 +3,7 @@ import {
   "wwt1733/moonfs/src/block",
   "wwt1733/moonfs/src/checksum",
 }
+
+import {
+  "moonbitlang/core/random",
+} for "test"

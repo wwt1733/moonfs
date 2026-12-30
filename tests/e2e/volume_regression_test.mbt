@@ -110,6 +110,13 @@ test "ext4 单条 extent 损坏仅列表降级，stat 和 read 仍报告错误" 
   let read = Ok(vol.read("/big.bin")) catch { err => Err(err) }
   assert_true(stat is Err(Corrupt(_)))
   assert_true(read is Err(Corrupt(_)))
+  for item in vol.list_with_status("/") {
+    if item.entry.name == "big.bin" {
+      assert_true(item.issue is Some(Corrupt(_)))
+    } else {
+      assert_true(item.issue is None)
+    }
+  }
   let root = vol.list("/")
   assert_eq(vfs_entry_named(root, "hello.txt").unwrap().size, 14L)
   assert_eq(vfs_entry_named(root, "big.bin").unwrap().allocated, 0L)

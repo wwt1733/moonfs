@@ -124,3 +124,28 @@ test "a valid CRC cannot legitimize a wrapped GPT table or backwards partition" 
     assert_true(result is Err(@partition.Corrupt(_)))
   }
 }
+
+///|
+test "固定种子抽查 GPT 头及表项单比特改动、截断和填充区" {
+  let raw = gpt_image(b"root")
+  let rng = @random.Rand::pcg(1733UL, 92UL)
+  for _ in 0..<32 {
+    for (start, length) in [(512, 92), (1024, 512)] {
+      let data = raw.to_fixedarray()
+      let offset = start + rng.int(limit=length)
+      data[offset] = (data[offset].to_int() ^ (1 << rng.int(limit=8))).to_byte()
+      let img = @block.Image::from_bytes(Bytes::from_array(data))
+      let result = Ok(@partition.read_gpt(img)) catch { err => Err(err) }
+      assert_true(result is Err(Corrupt(_)))
+    }
+    let cut = 512 + rng.int(limit=1024)
+    let truncated = @block.Image::from_bytes(raw[:cut].to_owned())
+    let result = Ok(@partition.read_gpt(truncated)) catch { err => Err(err) }
+    assert_true(result is Err(_))
+    // 头部长度只有 92 字节，扇区余下的填充不影响结果。
+    let padded = raw.to_fixedarray()
+    padded[512 + 92 + rng.int(limit=512 - 92)] = b'\xff'
+    let img = @block.Image::from_bytes(Bytes::from_array(padded))
+    assert_eq(@partition.read_gpt(img)[0].name, "root")
+  }
+}
