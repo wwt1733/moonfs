@@ -143,17 +143,19 @@ pub fn read_gpt(img : @block.Image) -> Array[Partition] raise PartitionError {
   let num_entries = rd_u32(header, 80)
   let entry_size = rd_u32(header, 84)
   let entries_crc = rd_u32(header, 88)
+  // 先按扇区校验，再换算为字节，防止超大 LBA 回绕到镜像中的另一张表。
+  if entries_lba < 2L || entries_lba > img.sector_count() {
+    raise Corrupt(reason="gpt entry array LBA out of range")
+  }
   if entry_size < GPT_ENTRY_MIN_SIZE {
     raise Corrupt(
       reason="gpt entry size " + entry_size.to_string() + " is too small",
     )
   }
-  let total = num_entries * entry_size
-  if total <= 0L || total > 0x7fffffffL {
-    raise Corrupt(
-      reason="gpt entry array size " + total.to_string() + " out of range",
-    )
+  if num_entries == 0L || num_entries > 0x7FFFFFFFL / entry_size {
+    raise Corrupt(reason="gpt entry array size out of range")
   }
+  let total = num_entries * entry_size
   let entries = img.read(entries_lba * sector_size, total.to_int()) catch {
     err => raise Io(reason=io_reason(err))
   }
@@ -168,6 +170,13 @@ pub fn read_gpt(img : @block.Image) -> Array[Partition] raise PartitionError {
     if !all_zero(type_bytes) {
       let first_lba = rd_i64(entries, base + 32)
       let last_lba = rd_i64(entries, base + 40)
+      if first_lba <= 0L ||
+        last_lba < first_lba ||
+        last_lba > 0x7FFFFFFFFFFFFFFFL / sector_size {
+        raise Corrupt(
+          reason="invalid LBA range in GPT entry " + idx.to_string(),
+        )
+      }
       parts.push({
         index: idx,
         scheme: Scheme::Gpt,

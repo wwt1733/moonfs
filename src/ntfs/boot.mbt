@@ -130,6 +130,9 @@ pub fn Volume::open(
   img : @block.Image,
   start_lba : Int64,
 ) -> Volume raise NtfsError {
+  if start_lba < 0L || start_lba > img.sector_count() {
+    raise Io(reason="NTFS start LBA outside image")
+  }
   let offset = start_lba * img.sector_size().to_int64()
   let boot = img.read(offset, 512) catch {
     err => raise Io(reason="cannot read boot sector: " + @block.reason_of(err))

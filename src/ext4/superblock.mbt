@@ -167,6 +167,9 @@ pub fn Superblock::open(
   img : @block.Image,
   start_lba : Int64,
 ) -> Superblock raise Ext4Error {
+  if start_lba < 0L || start_lba > img.sector_count() {
+    raise Io(reason="ext4 start LBA outside image")
+  }
   let base = start_lba * img.sector_size().to_int64()
   Superblock::open_at(img, base)
 }
@@ -177,6 +180,9 @@ pub fn Superblock::open_at(
   img : @block.Image,
   base_offset : Int64,
 ) -> Superblock raise Ext4Error {
+  if base_offset < 0L || base_offset > img.size() {
+    raise Io(reason="ext4 base offset outside image")
+  }
   let raw = img.read(base_offset + SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE.to_int()) catch {
     err => raise Io(reason="cannot read superblock: " + @block.reason_of(err))
   }

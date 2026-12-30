@@ -63,3 +63,16 @@ test "read_sectors spans consecutive sectors" {
   let region = img.read_sectors(1L, 2L)
   assert_eq(region.length(), 1024)
 }
+
+///|
+test "sector arithmetic never wraps around to the beginning of the image" {
+  let img = sample_image(1024)
+  // At 512 B per sector, 2^55 sectors would wrap to zero bytes.
+  for n in [1L << 55, -(1L << 55), 0x7FFFFFFFFFFFFFFFL] {
+    let sector = Ok(img.read_sector(n)) catch { err => Err(err) }
+    assert_true(sector is Err(@block.OutOfBounds(_)))
+    let region = Ok(img.read_sectors(0L, n)) catch { err => Err(err) }
+    assert_true(region is Err(@block.OutOfBounds(_)))
+  }
+  assert_eq(img.read_sectors(2L, 0L), b"")
+}

@@ -21,7 +21,12 @@ fn put_utf16le(arr : FixedArray[Byte], off : Int32, raw : Bytes) -> Unit {
 
 ///|
 /// 造一块 512 字节扇区的最小 GPT 镜像：保护性 MBR + 头 + 1 个分区项。
-fn gpt_image(name : Bytes) -> Bytes {
+fn gpt_image(
+  name : Bytes,
+  table_lba~ : Int64 = 2L,
+  first~ : Int64 = 2048L,
+  last~ : Int64 = 4095L,
+) -> Bytes {
   let entry_count : Int32 = 4
   let entry_size : Int32 = 128
   let entries_len = entry_count * entry_size
@@ -34,8 +39,8 @@ fn gpt_image(name : Bytes) -> Bytes {
   for i in 0..<16 {
     put_u8(entries_arr, i, type_bytes[i])
   }
-  put_i64le(entries_arr, 32, 2048L)
-  put_i64le(entries_arr, 40, 4095L)
+  put_i64le(entries_arr, 32, first)
+  put_i64le(entries_arr, 40, last)
   put_utf16le(entries_arr, 56, name)
   let entries_bytes = Bytes::from_array(entries_arr)
   let entries_crc = @checksum.crc32(entries_bytes)
@@ -47,7 +52,7 @@ fn gpt_image(name : Bytes) -> Bytes {
   put_i64le(header, 32, 33L)
   put_i64le(header, 40, 34L)
   put_i64le(header, 48, 2047L)
-  put_i64le(header, 72, 2L)
+  put_i64le(header, 72, table_lba)
   put_u32le(header, 80, entry_count.to_int64())
   put_u32le(header, 84, entry_size.to_int64())
   put_u32le(header, 88, entries_crc)
@@ -103,4 +108,19 @@ test "corrupted gpt header is rejected" {
   let img = @block.Image::from_bytes(Bytes::from_array(arr), sector_size=512)
   let result = Ok(@partition.read(img)) catch { e => Err(e) }
   assert_true(result is Err(@partition.Corrupt(_)))
+}
+
+///|
+test "a valid CRC cannot legitimize a wrapped GPT table or backwards partition" {
+  for
+    raw in [
+      gpt_image(b"data", table_lba=(1L << 55) + 2L),
+      gpt_image(b"data", first=4096L, last=4095L),
+      gpt_image(b"data", first=-1L),
+      gpt_image(b"data", last=1L << 55),
+    ] {
+    let img = @block.Image::from_bytes(raw)
+    let result = Ok(@partition.read(img)) catch { err => Err(err) }
+    assert_true(result is Err(@partition.Corrupt(_)))
+  }
 }

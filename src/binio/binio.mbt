@@ -25,7 +25,7 @@ pub fn describe(err : BinError) -> String {
 
 ///|
 fn ensure(bytes : Bytes, offset : Int32, need : Int32) -> Unit raise BinError {
-  if offset < 0 || need < 0 || offset + need > bytes.length() {
+  if offset < 0 || need < 0 || offset > bytes.length() - need {
     raise OutOfRange(offset~, need~, len=bytes.length())
   }
 }
@@ -109,7 +109,7 @@ pub fn slice(
 /// 比较前缀是否等于给定字节序列。用于识别魔数与 OEM 标识。
 pub fn starts_with(bytes : Bytes, offset : Int32, prefix : Bytes) -> Bool {
   let n = prefix.length()
-  if offset < 0 || offset + n > bytes.length() {
+  if offset < 0 || offset > bytes.length() - n {
     return false
   }
   for i in 0..<n {

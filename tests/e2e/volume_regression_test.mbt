@@ -1,4 +1,16 @@
 ///|
+test "卷的起始 LBA 不能溢出后落到另一个有效卷" {
+  let img = load_for_vfs("mixed-gpt.img").unwrap()
+  let wrap = 1L << 55
+  let ntfs = Ok(@ntfs.Volume::open(img, wrap + 40L)) catch { err => Err(err) }
+  let ext4 = Ok(@ext4.Superblock::open(img, wrap + 85L)) catch {
+    err => Err(err)
+  }
+  assert_true(ntfs is Err(@ntfs.Io(_)))
+  assert_true(ext4 is Err(@ext4.Io(_)))
+}
+
+///|
 test "可读卷与分区槽号独立，跳过未识别分区后默认卷仍是 0" {
   let source = load_for_vfs("synth-ntfs.img").unwrap().data()
   // MBR：槽 0 未识别，槽 1 空缺，槽 2 放可读 NTFS。

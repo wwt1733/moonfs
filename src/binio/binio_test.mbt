@@ -60,3 +60,14 @@ test "starts_with compares a prefix" {
   assert_true(@binio.starts_with(buf, 0, b"NTFS"))
   assert_false(@binio.starts_with(buf, 1, b"NTFS"))
 }
+
+///|
+test "large offsets fail before adding the requested width" {
+  let buf = b"NTFS"
+  assert_false(@binio.starts_with(buf, 0x7FFFFFFF, b"N"))
+  let result = Ok(@binio.u32le(buf, 0x7FFFFFFF)) catch { err => Err(err) }
+  assert_true(result is Err(@binio.OutOfRange(_)))
+  let region = Ok(@binio.slice(buf, 0x7FFFFFFE, 3)) catch { err => Err(err) }
+  assert_true(region is Err(@binio.OutOfRange(_)))
+  assert_eq(@binio.slice(buf, 4, 0), b"")
+}

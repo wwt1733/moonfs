@@ -71,7 +71,7 @@ pub fn Image::read(
 ) -> Bytes raise BlockError {
   let size = self.size()
   let need = len.to_int64()
-  if offset < 0L || need < 0L || offset + need > size {
+  if offset < 0L || need < 0L || offset > size - need {
     raise OutOfBounds(offset~, need~, size~)
   }
   let start = offset.to_int()
@@ -83,7 +83,21 @@ pub fn Image::read(
 ///|
 /// 读取单个扇区。
 pub fn Image::read_sector(self : Image, lba : Int64) -> Bytes raise BlockError {
-  self.read(lba * self.sector_size.to_int64(), self.sector_size)
+  self.read_sectors(lba, 1L)
+}
+
+///|
+/// 错误中的字节数超出 Int64 时取边界值，不能回绕成合法偏移。
+fn sector_bytes(sectors : Int64, unit : Int64) -> Int64 {
+  let max = 0x7FFFFFFFFFFFFFFFL
+  let min = -max - 1L
+  if sectors > max / unit {
+    max
+  } else if sectors < min / unit {
+    min
+  } else {
+    sectors * unit
+  }
 }
 
 ///|
@@ -93,22 +107,13 @@ pub fn Image::read_sectors(
   lba : Int64,
   count : Int64,
 ) -> Bytes raise BlockError {
-  if count < 0L {
-    raise OutOfBounds(
-      offset=lba * self.sector_size.to_int64(),
-      need=count,
-      size=self.size(),
-    )
+  let unit = self.sector_size.to_int64()
+  let offset = sector_bytes(lba, unit)
+  let need = sector_bytes(count, unit)
+  if need < 0L || need > self.size() {
+    raise OutOfBounds(offset~, need~, size=self.size())
   }
-  let total = count * self.sector_size.to_int64()
-  if total > 0x7fffffffL {
-    raise OutOfBounds(
-      offset=lba * self.sector_size.to_int64(),
-      need=total,
-      size=self.size(),
-    )
-  }
-  self.read(lba * self.sector_size.to_int64(), total.to_int())
+  self.read(offset, need.to_int())
 }
 
 ///|
