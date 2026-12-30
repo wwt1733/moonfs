@@ -48,9 +48,9 @@ def data_attr(image, record):
 
 
 def check_cli(target, tmp):
-    def run(*args, error=None):
+    def run(*args, error=None, package="cmd/main"):
         proc = subprocess.run(
-            ["moon", "run", "cmd/main", "--target", target, "--frozen", "--", *args],
+            ["moon", "run", package, "--target", target, "--frozen", "--", *args],
             cwd=ROOT, capture_output=True, timeout=120,
         )
         if error is None:
@@ -59,6 +59,12 @@ def check_cli(target, tmp):
             assert proc.returncode != 0, f"unexpected success: {args}"
             assert error in proc.stdout + proc.stderr, (args, proc.stdout[-500:], proc.stderr[-500:])
         return proc.stdout
+
+    run(package="examples/walk", error=b"usage:")
+    run("extra", NTFS, package="examples/walk", error=b"usage:")
+    run(tmp / "missing.img", package="examples/walk", error=b"cannot read")
+    run(DATA / "mbr-ntfs.img", package="examples/walk", error=b"no readable volume")
+    assert b":meta  9 B" in run(NTFS, package="examples/walk")
 
     for bad in ("4294967296", "4294967297", "2147483648", "-1", "abc"):
         run("ls", NTFS, "/", "--volume", bad, error=b"invalid volume")
@@ -76,6 +82,18 @@ def check_cli(target, tmp):
     run("cat", NTFS, "/", "--out", dest, error=b"is a directory")
     run("cat", EXT4, "/sub", "--out", dest, error=b"is a directory")
     assert not dest.exists()
+    # Use a disposable image even when testing aliases of the input.
+    image_copy = tmp / "input.img"
+    original = NTFS.read_bytes()
+    image_copy.write_bytes(original)
+    alias = str(tmp) + "/./input.img"
+    existing = tmp / "existing.txt"
+    existing.write_bytes(b"keep me")
+    for output in (image_copy, alias, existing):
+        run("export", image_copy, "/hello.txt", output, error=b"output already exists")
+        run("cat", image_copy, "/hello.txt", "--out", output, error=b"output already exists")
+        assert image_copy.read_bytes() == original
+        assert existing.read_bytes() == b"keep me"
     for volume in [NTFS, EXT4]:
         run("ls", volume, "/hello.txt", error=b"is not a directory")
         run("stat", volume, "/hello.txt/child", error=b"no such file")
@@ -84,11 +102,17 @@ def check_cli(target, tmp):
     assert run("cat", NTFS, "/hello.txt") == b"hello, moonfs\n"
     run("export", NTFS, "/hello.txt:meta", dest)
     assert dest.read_bytes() == b"ads:meta\n"
+    dest = tmp / "cat-meta"
     run("cat", NTFS, "/hello.txt:meta", "--out", dest)
     assert dest.read_bytes() == b"ads:meta\n"
 
     sample = tmp / "sample.img"
-    original = NTFS.read_bytes()
+    # Keep the root directory readable, but break the stream of one child.
+    broken = bytearray(original)
+    struct.pack_into("<q", broken, data_attr(broken, 7) + 0x18, -1)
+    sample.write_bytes(broken)
+    run(sample, package="examples/walk", error=b"walk stopped:")
+
     attr = data_attr(original, 6)
     value = attr + struct.unpack_from("<H", original, attr + 20)[0]
     for text in [b"", b"x", b"\n\n", "中🦊".encode(), b"a\x00b", b"\xff\xfe"]:
@@ -99,6 +123,7 @@ def check_cli(target, tmp):
         if text in (b"a\x00b", b"\xff\xfe"):
             message = run("cat", sample, "/hello.txt", error=b"is not text")
             assert text not in message
+            dest = tmp / ("raw-" + text.hex())
             run("cat", sample, "/hello.txt", "--out", dest)
             assert dest.read_bytes() == text
         else:
@@ -114,6 +139,7 @@ def check_cli(target, tmp):
         image = bytearray(original)
         struct.pack_into("<Q", image, data_attr(image, record) + 0x38, valid)
         sample.write_bytes(image)
+        dest = tmp / f"record-{record}"
         run("export", sample, name, dest)
         assert dest.read_bytes() == pattern[:valid] + bytes(len(pattern) - valid), name
 
@@ -134,6 +160,7 @@ def check_cli(target, tmp):
     struct.pack_into("<Q", image, attr + 0x38, 513)
     sample.write_bytes(image)
     assert b"meta" in run("streams", sample, "/big.bin")
+    dest = tmp / "big-meta"
     run("export", sample, "/big.bin:meta", dest)
     assert dest.read_bytes() == bytes((i * 37 + 11) % 256 for i in range(513)) + bytes(487)
 
@@ -167,11 +194,12 @@ def check_cli(target, tmp):
     assert b"#0 ntfs" in partial and b"#1 ext4" not in partial
     assert b"record 7" in run("stat", sample, "/big.bin")
     for index, path in [("0", NTFS), ("1", EXT4)]:
+        dest = tmp / ("volume-" + index)
         run("export", MIXED, "/big.bin", dest, "--volume", index)
-        expected = tmp / "expected"
+        expected = tmp / ("expected-" + index)
         run("export", path, "/big.bin", expected)
         assert dest.read_bytes() == expected.read_bytes()
-    print(f"{target}: arguments, exit status, text, binary, ADS, valid length and volume selection passed")
+    print(f"{target}: walk, no overwrite, arguments, exit status, text, binary, ADS, valid length and volume selection passed")
 
 
 if __name__ == "__main__":

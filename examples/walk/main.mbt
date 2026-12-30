@@ -39,17 +39,16 @@ fn marks_of(entry : @vfs.Entry) -> String {
 }
 
 ///|
-fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Unit {
+fn walk(
+  vol : @vfs.Volume,
+  prefix : String,
+  depth : Int32,
+) -> Unit raise @vfs.VfsError {
   if depth > MAX_DEPTH {
     println(prefix + "  ... (depth limit)")
     return
   }
-  let entries = vol.list(prefix) catch {
-    err => {
-      println("walk stopped: " + @vfs.describe_error(err))
-      return
-    }
-  }
+  let entries = vol.list(prefix)
   for entry in entries {
     let path = prefix + "/" + entry.name
     if entry.directory && !entry.symlink && entry.reparse == "" {
@@ -61,8 +60,7 @@ fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Unit {
         continue
       }
       // 命名流与默认流分开列出。
-      let streams : Array[@vfs.Stream] = vol.streams(path) catch { _ => [] }
-      for stream in streams {
+      for stream in vol.streams(path) {
         println("    :" + stream.name + "  " + stream.size.to_string() + " B")
       }
     }
@@ -70,26 +68,33 @@ fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Unit {
 }
 
 ///|
+#cfg(target="js")
+fn user_args() -> ArrayView[String] {
+  @env.args()[2:]
+}
+
+///|
+#cfg(not(target="js"))
+fn user_args() -> ArrayView[String] {
+  @env.args()[1:]
+}
+
+///|
 fn main {
-  let args = @env.args()
-  // 各后端对 argv 的处理不同：js 会把解释器与脚本路径都带进来，wasm-gc
-  // 只有一个程序名。镜像路径固定是最后一个参数。
-  if args.length() < 2 {
+  guard user_args() is [path] else {
     println("usage: moon run examples/walk -- <image>")
-    return
+    @env.exit(1)
   }
-  let path = args[args.length() - 1]
   let bytes = @fs.read_file_to_bytes(path) catch {
     _ => {
       println("cannot read " + path)
-      println("usage: moon run examples/walk -- <image>")
-      return
+      @env.exit(1)
     }
   }
   let img = @block.Image::from_bytes(bytes) catch {
     err => {
       println("bad image: " + @block.reason_of(err))
-      return
+      @env.exit(1)
     }
   }
   let scan = @vfs.scan(img)
@@ -100,6 +105,7 @@ fn main {
     println("no readable volume in " + path)
     @env.exit(1)
   }
+  let mut failed = false
   for i, vol in scan.volumes {
     println(
       "#" +
@@ -113,6 +119,14 @@ fn main {
     if vol.notes() != "" {
       println(vol.notes())
     }
-    walk(vol, "", 0)
+    walk(vol, "", 0) catch {
+      err => {
+        println("walk stopped: " + @vfs.describe_error(err))
+        failed = true
+      }
+    }
+  }
+  if failed {
+    @env.exit(1)
   }
 }

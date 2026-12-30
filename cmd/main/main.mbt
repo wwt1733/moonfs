@@ -25,6 +25,7 @@ fn usage() -> Unit {
   println(
     "  --out <file>  (cat) write the bytes unchanged instead of printing them",
   )
+  println("  export and cat --out require a new output file")
 }
 
 ///|
@@ -305,6 +306,10 @@ fn cmd_streams(streams : Array[@vfs.Stream]) -> Unit {
 /// 先完整验证文本，再向终端写任何内容。写文件时直接使用原始字节。
 fn emit_file(path : String, data : Bytes, output : String?) -> Unit {
   if output is Some(dest) {
+    // 不能只比较路径字符串，另一个路径也可能指向输入镜像。
+    if @fs.path_exists(dest) {
+      exit_error("cannot write " + dest + ": output already exists")
+    }
     @fs.write_bytes_to_file(dest, data) catch {
       _ => exit_error("cannot write " + dest)
     }
