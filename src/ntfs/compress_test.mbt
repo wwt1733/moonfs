@@ -56,7 +56,7 @@ fn cz_attr(
 
 ///|
 test "整单元稀疏时读出全零" {
-  let img = cz_image([], 0) catch { _ => return }
+  let img = cz_image([], 0)
   let vol = cz_volume()
   let attr = cz_attr(0, 512L, 0L)
   let runs : Array[@ntfs.Run] = [
@@ -85,7 +85,7 @@ test "单元占满时按原样存储返回，不当 LZNT1 解" {
   for _ in 0..<512 {
     payload.push(0x41)
   }
-  let img = cz_image(payload, 512) catch { _ => return }
+  let img = cz_image(payload, 512)
   let vol = cz_volume()
   let attr = cz_attr(0, 512L, 512L)
   let runs : Array[@ntfs.Run] = [
@@ -105,9 +105,7 @@ test "单元占满时按原样存储返回，不当 LZNT1 解" {
 ///|
 test "单元未占满时走 LZNT1 解压" {
   // 压缩单元 4 簇（2048 字节），实际只占 1 簇，压缩数据解出 4 个 'A'
-  let img = cz_image([0x05, 0xB0, 0x02, 0x41, 0x00, 0x00], 512) catch {
-    _ => return
-  }
+  let img = cz_image([0x05, 0xB0, 0x02, 0x41, 0x00, 0x00], 512)
   let vol = cz_volume()
   let attr = cz_attr(2, 4L, 512L)
   let runs : Array[@ntfs.Run] = [
@@ -132,7 +130,7 @@ test "多个单元按顺序拼接并各自解压" {
   // 单元大小 = 1 簇（compression_unit = 0），因此每单元对应一个 run，
   // 但 run 占满整个单元就会走原样分支，所以这里用稀疏与数据混合：
   // 单元 0 是数据，单元 1 是稀疏，data_size 覆盖两个单元
-  let img = cz_image([0x41, 0x42, 0x43, 0x44], 512) catch { _ => return }
+  let img = cz_image([0x41, 0x42, 0x43, 0x44], 512)
   let vol = cz_volume()
   let attr = cz_attr(0, 1024L, 512L)
   let runs : Array[@ntfs.Run] = [

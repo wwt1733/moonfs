@@ -55,15 +55,28 @@ pub fn parse_runlist(
   offset : Int32,
   lowest_vcn : Int64,
 ) -> Array[Run] raise NtfsError {
+  parse_runlist_until(data, offset, data.length(), lowest_vcn)
+}
+
+///|
+/// 终止符必须位于当前属性内，不能借用下一条属性的字节。
+fn parse_runlist_until(
+  data : Bytes,
+  offset : Int32,
+  end : Int32,
+  lowest_vcn : Int64,
+) -> Array[Run] raise NtfsError {
+  if offset < 0 || offset >= end || lowest_vcn < 0L {
+    raise Corrupt(reason="invalid runlist start")
+  }
   let out : Array[Run] = []
-  let end = data.length()
   let mut pos = offset
   let mut vcn = lowest_vcn
   let mut lcn = 0L
   while pos < end {
     let header = data.at(pos).to_int()
     if header == 0 {
-      break
+      return out
     }
     let len_bytes = header & 0x0F
     let off_bytes = (header >> 4) & 0x0F
@@ -72,8 +85,8 @@ pub fn parse_runlist(
         reason="runlist entry at " + pos.to_string() + " has an invalid header",
       )
     }
-    let entry_end = pos + 1 + len_bytes + off_bytes
-    if entry_end > end {
+    let entry_size = 1 + len_bytes + off_bytes
+    if entry_size > end - pos {
       raise Corrupt(
         reason="runlist entry at " + pos.to_string() + " is truncated",
       )
@@ -81,6 +94,9 @@ pub fn parse_runlist(
     let clusters = read_unsigned_le(data, pos + 1, len_bytes)
     if clusters <= 0L {
       raise Corrupt(reason="runlist entry declares zero clusters")
+    }
+    if clusters > 0x7FFFFFFFFFFFFFFFL - vcn {
+      raise Corrupt(reason="runlist VCN overflow")
     }
     if off_bytes == 0 {
       // 稀疏段：不消耗实际簇，但占用 VCN 空间
@@ -94,9 +110,9 @@ pub fn parse_runlist(
       out.push({ vcn, lcn, clusters, sparse: false, })
     }
     vcn = vcn + clusters
-    pos = entry_end
+    pos = pos + entry_size
   }
-  out
+  raise Corrupt(reason="runlist has no terminator")
 }
 
 ///|

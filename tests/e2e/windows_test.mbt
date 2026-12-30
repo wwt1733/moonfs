@@ -12,6 +12,20 @@
 const BIG_LINE : Bytes = b"moonfs compression fixture line - the quick brown fox jumps over the lazy dog\r\n"
 
 ///|
+test "Windows $Repair 的空默认流与 $Config 命名流均可读取" {
+  let vol = @vfs.open(win_image().unwrap())
+  let path = "/$Extend/$RmMetadata/$Repair"
+  let info = vol.stat(path)
+  assert_eq(info.size, 0L)
+  assert_eq(info.allocated, 0L)
+  assert_eq(vol.read(path), b"")
+  let streams = vol.streams(path)
+  assert_eq(streams.length(), 1)
+  assert_eq(streams[0].name, "$Config")
+  assert_eq(vol.read_stream(path, "$Config").length(), 8)
+}
+
+///|
 fn win_image() -> @block.Image? {
   let candidates = [
     "testdata/win-ntfs.img", "../testdata/win-ntfs.img", "../../testdata/win-ntfs.img",

@@ -183,6 +183,9 @@ fn parse_attribute(
     utf16le_to_string(record, start, name_length * 2)
   }
   if non_resident {
+    if total_length < 0x40 {
+      raise Corrupt(reason="non-resident attribute header is truncated")
+    }
     let lowest_vcn = rd_i64(record, off + 0x10)
     let highest_vcn = rd_i64(record, off + 0x18)
     let runlist_offset = rd_u16(record, off + 0x20)
@@ -190,7 +193,18 @@ fn parse_attribute(
     let allocated_size = rd_i64(record, off + 0x28)
     let data_size = rd_i64(record, off + 0x30)
     let initialized_size = rd_i64(record, off + 0x38)
-    if lowest_vcn < 0L || highest_vcn < lowest_vcn {
+    if runlist_offset < 0x40L || runlist_offset >= total_length.to_int64() {
+      raise Corrupt(reason="runlist offset outside non-resident attribute")
+    }
+    let start = off + runlist_offset.to_int()
+    // Windows 在尚未分配簇的空流上使用 0..-1。不能把有内容的倒置区间当成空流。
+    let empty = lowest_vcn == 0L &&
+      highest_vcn == -1L &&
+      allocated_size == 0L &&
+      data_size == 0L &&
+      initialized_size == 0L &&
+      record.at(start) == b'\x00'
+    if lowest_vcn < 0L || (highest_vcn < lowest_vcn && !empty) {
       raise Corrupt(
         reason="attribute VCN range " +
           lowest_vcn.to_string() +
@@ -198,7 +212,12 @@ fn parse_attribute(
           highest_vcn.to_string(),
       )
     }
-    let runs = parse_runlist(record, off + runlist_offset.to_int(), lowest_vcn)
+    let runs = parse_runlist_until(
+      record,
+      start,
+      off + total_length,
+      lowest_vcn,
+    )
     {
       type_code,
       total_length,
@@ -211,7 +230,7 @@ fn parse_attribute(
       highest_vcn,
       // runlist 偏移相对属性起点，转成记录内绝对偏移，
       // 否则上层会从记录开头去读一段完全无关的字节
-      runlist_offset: off + runlist_offset.to_int(),
+      runlist_offset: start,
       compression_unit: compression_unit.to_int(),
       allocated_size,
       data_size,

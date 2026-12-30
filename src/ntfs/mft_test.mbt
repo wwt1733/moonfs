@@ -102,10 +102,8 @@ test "记录头解析出属性起点与目录标志" {
   mz_u16le(raw, 0x14, 0x38)
   mz_u16le(raw, 0x16, 0x0003)
   mz_u32le(raw, 0x18, 0x200)
-  let fixed = @ntfs.apply_fixup(Bytes::from_array(raw), 512, "rec") catch {
-    _ => return
-  }
-  let header = @ntfs.parse_record(fixed) catch { _ => return }
+  let fixed = @ntfs.apply_fixup(Bytes::from_array(raw), 512, "rec")
+  let header = @ntfs.parse_record(fixed)
   assert_eq(header.sequence, 7L)
   assert_eq(header.hard_links, 2L)
   assert_eq(header.first_attr, 0x38)
@@ -167,18 +165,14 @@ test "属性链遍历读出一个 FILE_NAME" {
   let end = 0x38 + first_len
   mz_u32le(raw, end, 0xFFFFFFFF)
   mz_u32le(raw, 0x18, (end + 8).to_int64())
-  let fixed = @ntfs.apply_fixup(Bytes::from_array(raw), 512, "rec") catch {
-    _ => return
-  }
-  let header = @ntfs.parse_record(fixed) catch { _ => return }
-  let attrs = @ntfs.parse_attributes(fixed, header.used_size) catch {
-    _ => return
-  }
+  let fixed = @ntfs.apply_fixup(Bytes::from_array(raw), 512, "rec")
+  let header = @ntfs.parse_record(fixed)
+  let attrs = @ntfs.parse_attributes(fixed, header.used_size)
   assert_eq(attrs.length(), 1)
   let attr = attrs[0]
   assert_eq(attr.type_code, 0x30L)
   assert_true(!attr.non_resident)
-  let parsed = @ntfs.parse_file_name(attr.value) catch { _ => return }
+  let parsed = @ntfs.parse_file_name(attr.value)
   assert_eq(parsed.name, "hello.txt")
   assert_eq(parsed.parent_record, 5L)
   assert_eq(parsed.parent_sequence, 1L)
@@ -198,9 +192,7 @@ test "runlist 解码含稀疏段与负增量" {
   mz_u8(raw, 6, 4)
   mz_u8(raw, 7, 0xFB) // 有符号 -5，LCN 回退到 0
   mz_u8(raw, 8, 0)
-  let runs = @ntfs.parse_runlist(Bytes::from_array(raw), 0, 0) catch {
-    _ => return
-  }
+  let runs = @ntfs.parse_runlist(Bytes::from_array(raw), 0, 0)
   assert_eq(runs.length(), 3)
   assert_eq(runs[0].vcn, 0L)
   assert_eq(runs[0].lcn, 5L)
@@ -236,10 +228,53 @@ test "runlist 的 lowest_vcn 让分段属性正确衔接" {
   mz_u8(raw, 1, 2)
   mz_u8(raw, 2, 10)
   mz_u8(raw, 3, 0)
-  let runs = @ntfs.parse_runlist(Bytes::from_array(raw), 0, 100) catch {
-    _ => return
-  }
+  let runs = @ntfs.parse_runlist(Bytes::from_array(raw), 0, 100)
   assert_eq(runs.length(), 1)
   assert_eq(runs[0].vcn, 100L)
   assert_eq(runs[0].lcn, 10L)
+}
+
+///|
+test "空的非常驻流允许 0..-1，长度或簇列表非空时拒绝" {
+  let off = 0x38
+  let raw = mz_zero(256)
+  mz_u16le(raw, 0x14, off.to_int64())
+  mz_u32le(raw, off, @ntfs.ATTR_DATA)
+  mz_u32le(raw, off + 4, 72)
+  mz_u8(raw, off + 8, 1)
+  mz_u16le(raw, off + 0x20, 64)
+  for i in 0..<8 {
+    raw[off + 0x18 + i] = b'\xff'
+  }
+  let attrs = @ntfs.parse_attributes(Bytes::from_array(raw), 256)
+  assert_eq(attrs.length(), 1)
+  assert_true(attrs[0].runs.is_empty())
+  for field in [0x10, 0x28, 0x30, 0x38, 0x40] {
+    raw[off + field] = b'\x01'
+    let result = Ok(@ntfs.parse_attributes(Bytes::from_array(raw), 256)) catch {
+      err => Err(err)
+    }
+    assert_true(result is Err(@ntfs.Corrupt(_)))
+    raw[off + field] = b'\x00'
+  }
+}
+
+///|
+test "runlist 不能越过属性末尾寻找终止符" {
+  let off = 0x38
+  let raw = mz_zero(256)
+  mz_u16le(raw, 0x14, off.to_int64())
+  mz_u32le(raw, off, @ntfs.ATTR_DATA)
+  mz_u32le(raw, off + 4, 72)
+  mz_u8(raw, off + 8, 1)
+  mz_u16le(raw, off + 0x20, 64)
+  // 四个单簇稀疏段，终止符在第 73 个字节，已属于下一个属性。
+  for i in 64..<72 {
+    raw[off + i] = b'\x01'
+  }
+  mz_u32le(raw, off + 0x18, 3)
+  let result = Ok(@ntfs.parse_attributes(Bytes::from_array(raw), 256)) catch {
+    err => Err(err)
+  }
+  assert_true(result is Err(@ntfs.Corrupt(_)))
 }
