@@ -9,9 +9,9 @@
     --bg: #fbfbfa;
     --panel: #ffffff;
     --ink: #1c1c1a;
-    --muted: #6b6b66;
+    --muted: #62625d;
     --line: #e4e4df;
-    --accent: #b3541e;
+    --accent: #994317;
     --accent-soft: #fbf0e9;
     --code: #f6f6f3;
   }
@@ -26,7 +26,7 @@
   }
   header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 14px;
     padding: 18px 26px;
     border-bottom: 1px solid var(--line);
@@ -40,47 +40,56 @@
 
   main { flex: 1; display: flex; min-height: 0; }
 
-  /* 落地页 */
-  #landing {
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 40px 24px;
-  }
-  #drop {
-    width: min(720px, 100%);
-    border: 1.5px dashed #d6d6cf;
-    border-radius: 14px;
-    background: var(--panel);
-    padding: 46px 40px;
-    text-align: center;
-    transition: border-color .15s, background .15s;
-  }
-  #drop.hot { border-color: var(--accent); background: var(--accent-soft); }
-  #drop h2 { margin: 0 0 8px; font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
-  #drop p { margin: 0 0 22px; color: var(--muted); font-size: 14px; }
-  .row { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  header .mark { color: var(--accent); margin-right: -6px; }
   button {
     font: inherit;
     font-size: 14px;
-    padding: 8px 16px;
+    padding: 9px 16px;
     border-radius: 8px;
     border: 1px solid var(--line);
     background: var(--panel);
     color: var(--ink);
     cursor: pointer;
   }
-  button:hover { border-color: #c9c9c1; }
+  button:hover { border-color: #b7b7ad; }
+  button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   button.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
-  button.primary:hover { background: #333; }
-  #drop .hint { margin-top: 20px; font-size: 12.5px; color: var(--muted); }
+  button.primary:hover { background: #383833; }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  /* 落地页 */
+  #landing { flex: 1; min-width: 0; overflow: auto; display: grid; padding: 32px 24px; }
+  .intro { width: min(840px, 100%); margin: auto; }
+  .intro h2 { margin: 0 0 6px; font-size: clamp(24px, 3vw, 32px); letter-spacing: -.025em; }
+  .intro p { margin: 0; color: var(--muted); font-size: 14px; }
+  .choices { margin-top: 26px; display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .choices > div { border-radius: 14px; padding: 30px; display: flex; flex-direction: column; }
+  .choices h3 { font-size: 18px; margin: 0 0 8px; }
+  .choices button { margin-top: 20px; }
+  #drop {
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    background: var(--panel);
+    border: 1.5px dashed #c9c9c1;
+    transition: border-color .15s, background .15s;
+  }
+  #drop svg { color: var(--accent); margin-bottom: 14px; }
+  #drop.hot { border-color: var(--accent); background: var(--accent-soft); }
+  .sample { border: 1px solid #ebd9ca; background: #fff8f2; }
+  .sample .eyebrow { color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: .06em; margin-bottom: 10px; }
+  .sample p { flex: 1; }
+  .sample button { background: var(--accent); border-color: var(--accent); color: white; align-self: flex-start; }
+  .sample button:hover { background: #76320f; }
+  .examples { display: flex; align-items: center; gap: 10px; margin-top: 20px; font-size: 13px; color: var(--muted); flex-wrap: wrap; }
+  .examples button { padding: 6px 12px; font-size: 13px; }
+  #loading { margin-top: 14px; font-size: 13px; color: var(--accent); }
+  #load-error { margin: 16px 0 0; }
 
   /* 工作区 */
-  #work { flex: 1; display: none; min-height: 0; }
+  #work { flex: 1; display: none; min-height: 0; min-width: 0; }
   #work.on { display: flex; }
   aside {
-    width: 320px;
+    width: clamp(250px, 25vw, 320px);
     min-width: 240px;
     border-right: 1px solid var(--line);
     background: var(--panel);
@@ -98,6 +107,8 @@
     color: var(--muted);
   }
   .volbar select { font: inherit; font-size: 12.5px; max-width: 100%; flex: 1; }
+  #close { font-size: 20px; line-height: 1; padding: 6px 10px; }
+  .volbar select { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 7px; color: var(--ink); }
   #tree { overflow: auto; padding: 8px 6px 20px; flex: 1; font-size: 13.5px; }
   .node {
     display: flex;
@@ -112,7 +123,7 @@
     font-size: 13.5px;
     color: inherit;
     text-align: left;
-    cursor: default;
+    cursor: pointer;
     white-space: nowrap;
   }
   .node:hover { background: #f4f4f0; }
@@ -125,6 +136,36 @@
   .node.file .name { cursor: pointer; }
 
   section.view { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .locationbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 10px 20px;
+    min-height: 55px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  #location { font-variant-numeric: tabular-nums; font-weight: 600; }
+  #compare { margin-left: auto; color: var(--accent); background: var(--accent-soft); border-color: transparent; font-size: 13px; padding: 6px 12px; }
+  #compare:hover { border-color: var(--accent); }
+  #volume-note { margin: 0; padding: 8px 20px; border-radius: 0; }
+  #properties {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+    gap: 12px 18px;
+    margin: 0;
+    padding: 14px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  #properties[hidden] { display: none; }
+  #properties dt { color: var(--muted); font-size: 12px; margin-bottom: 3px; }
+  #properties dd { margin: 0; font: 13px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; }
+  #properties .wide { grid-column: 1 / -1; }
+  #properties .issue { color: var(--accent); }
   .pathbar {
     padding: 11px 20px;
     border-bottom: 1px solid var(--line);
@@ -135,7 +176,8 @@
     align-items: center;
     background: var(--panel);
   }
-  .pathbar code { color: var(--ink); font-size: 13px; }
+  .pathbar { flex-wrap: wrap; }
+  .pathbar code { color: var(--ink); font-weight: 600; font-size: 14px; overflow-wrap: anywhere; }
   .pathbar .meta { margin-left: auto; font-variant-numeric: tabular-nums; }
   #preview { flex: 1; overflow: auto; padding: 18px 20px 40px; }
   #preview pre {
@@ -167,11 +209,34 @@
     background: var(--panel);
   }
   footer .spacer { flex: 1; }
-  .spin { color: var(--muted); font-size: 13px; }
+  .err, #stat { overflow-wrap: anywhere; }
+  #stat { max-height: 6em; overflow: auto; }
+  @media (max-width: 760px) {
+    header, footer { padding: 12px 16px; gap: 10px; }
+    header .tag { display: none; }
+    #landing { padding: 22px 16px; }
+    .choices { grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 18px; }
+    .choices > div { padding: 20px; }
+    .examples { gap: 8px; margin-top: 14px; }
+    .examples button { font-size: 12px; }
+    #work { flex-direction: column; overflow-y: auto; }
+    aside { width: 100%; flex: 0 0 clamp(180px, 26vh, 260px); border: 0; border-bottom: 1px solid var(--line); }
+    .volbar { padding: 7px 12px; }
+    section.view { flex: 1 0 auto; min-height: 380px; }
+    .locationbar, .pathbar { padding: 9px 14px; min-height: auto; gap: 6px 10px; }
+    #properties { padding: 10px 14px; gap: 6px 12px; }
+    #compare { margin-left: 0; }
+    #preview { flex: 1 0 200px; padding: 14px; }
+    footer { display: block; }
+    #stat { display: block; }
+  }
 </style>
 </head>
 <body>
 <header>
+  <svg class="mark" aria-hidden="true" width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+    <ellipse cx="12" cy="5" rx="9" ry="3.5"/><path d="M3 5v14a9 3.5 0 0 0 18 0V5M3 12a9 3.5 0 0 0 18 0"/>
+  </svg>
   <h1>moonfs 0.4.1</h1>
   <span class="tag">在浏览器里读 NTFS / ext4 磁盘镜像 · 12 月 30 日源码修订版</span>
   <span class="spacer"></span>
@@ -180,36 +245,58 @@
 
 <main>
   <div id="landing">
-    <div id="drop">
-      <h2>把磁盘镜像拖进来</h2>
-      <p>支持裸卷、MBR 和 GPT 镜像。文件仅在本机解析，不会上传。</p>
-      <div class="row">
-        <button class="primary" id="pick">选择镜像…</button>
-        <button id="s-ntfs">看 NTFS 示例（22 KiB）</button>
-        <button id="s-ext4">看 ext4 示例（16 MiB，压缩传输）</button>
+    <div class="intro">
+      <h2>在本机查看磁盘镜像</h2>
+      <p>无需挂载。镜像只在浏览器内只读解析，文件不会上传。</p>
+      <div class="choices">
+        <div id="drop">
+          <svg aria-hidden="true" width="34" height="34" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 21v5a2 2 0 0 0 2 2h20a2 2 0 0 0 2-2v-5M16 21V4m-7 7 7-7 7 7"/>
+          </svg>
+          <h3>拖入镜像文件</h3>
+          <p>支持 NTFS 3.1 和 ext4 裸卷、MBR 与 GPT 镜像。整个文件会载入内存。</p>
+          <button class="primary" id="pick">选择本地文件</button>
+          <input type="file" id="file" hidden>
+        </div>
+        <div class="sample">
+          <span class="eyebrow">混合 GPT 示例 · 两个卷</span>
+          <h3>同一路径，两个不同的文件</h3>
+          <p>打开 <code>/big.bin</code>，在 NTFS 和 ext4 之间切换，比较文件大小、数据占用和预览内容。</p>
+          <button id="s-mixed">打开混合镜像 →</button>
+        </div>
       </div>
-      <div class="hint">请选择含 NTFS 3.1 或 ext4 的原始镜像。镜像会完整载入内存。</div>
+      <div class="examples">
+        <span>单卷示例</span>
+        <button id="s-ntfs">NTFS · 22 KiB</button>
+        <button id="s-ext4">ext4 · 16 MiB</button>
+      </div>
+      <div id="loading" role="status" hidden></div>
       <div id="load-error" role="alert" class="err" hidden></div>
-      <input type="file" id="file" hidden>
     </div>
   </div>
 
   <div id="work">
     <aside>
       <div class="volbar">
-        <span id="vol-label">卷</span>
+        <label id="vol-label" for="vol">卷</label>
         <select id="vol"></select>
-        <button id="close" title="关闭">×</button>
+        <button id="close" title="关闭镜像" aria-label="关闭镜像">×</button>
       </div>
       <div id="tree"></div>
     </aside>
     <section class="view">
+      <div class="locationbar">
+        <span id="location"></span>
+        <button id="compare" hidden></button>
+      </div>
+      <div id="volume-note" class="err" role="status" hidden></div>
       <div class="pathbar">
         <code id="p-path">/</code>
         <span id="p-kind"></span>
         <span class="meta" id="p-meta"></span>
       </div>
-      <div id="preview"><div class="empty">左边点一个文件</div></div>
+      <dl id="properties" aria-label="文件属性" hidden></dl>
+      <div id="preview"></div>
     </section>
   </div>
 </main>
@@ -220,18 +307,23 @@
   <span id="stat"></span>
 </footer>
 
-<script src="samples.js?v=0.4.1-5e6e3756078d"></script>
-<script src="moonfs.js?v=0.4.1-5e6e3756078d"></script>
+<script src="samples.js?v=0.4.1-a6ea865b5a7c"></script>
+<script src="moonfs.js?v=0.4.1-a6ea865b5a7c"></script>
 <script>
 (function () {
   const $ = (id) => document.getElementById(id);
-  const state = { bytes: null, vols: [], vol: 0 };
+  const state = { bytes: null, vols: [], vol: 0, mixed: false };
+  let request = 0;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     if (text !== undefined) n.textContent = text;
     return n;
+  }
+
+  function fsName(v) {
+    return v.fs === "ntfs" ? "NTFS" : v.fs;
   }
 
   function fmtSize(n) {
@@ -248,66 +340,130 @@
       $("load-error").hidden = false;
       return;
     }
-    $("preview").innerHTML = "";
-    $("preview").appendChild(el("div", "err", msg));
+    $("preview").replaceChildren(el("div", "err", msg));
   }
 
-  // ---- 打开镜像 ----
-  async function open(bytes, label) {
-    try { await globalThis.moonfsReady; }
-    catch (e) { fail("解析器加载失败，" + e.message); return; }
+  // 先等镜像和解析器就绪，旧请求完成时不能覆盖用户刚选择的镜像。
+  function setSampleHash(tag) {
+    if (location.protocol === "http:" || location.protocol === "https:") {
+      const url = new URL(location.href);
+      url.hash = tag;
+      history.replaceState(null, "", url);
+    }
+  }
+
+  async function open(readBytes, label, tag = "") {
+    if (state.bytes) closeImage();
+    const id = ++request;
     $("load-error").hidden = true;
-    state.bytes = bytes;
-    $("landing").style.display = "none";
-    $("work").classList.add("on");
-    $("stat").textContent = label ? label + " · " + fmtSize(bytes.length) : fmtSize(bytes.length);
-
-    const t0 = performance.now();
-    let d;
+    $("loading").textContent = "正在打开 " + label + "…";
+    $("loading").hidden = false;
+    let bytes;
     try {
-      d = JSON.parse(globalThis.moonfsDescribe(bytes));
+      [bytes] = await Promise.all([readBytes(), globalThis.moonfsReady]);
+      if (id !== request) return;
+      const t0 = performance.now();
+      const d = JSON.parse(globalThis.moonfsDescribe(bytes));
+      const ms = Math.round(performance.now() - t0);
+      if (!d.ok) throw new Error(d.error);
+      state.bytes = bytes;
+      state.vols = d.volumes;
+      state.mixed = tag === "mixed";
+      setSampleHash(tag);
+      $("landing").style.display = "none";
+      $("work").classList.add("on");
+      $("stat").textContent = label + " · " + fmtSize(bytes.length) + " · 探测 " + ms + " ms";
+      if (d.warnings.length) $("stat").textContent += " · " + d.warnings.join(" · ");
+      const sel = $("vol");
+      sel.replaceChildren();
+      d.volumes.forEach((v) => {
+        const o = el("option", null, "#" + v.i + " " + fsName(v));
+        o.value = String(v.i);
+        sel.appendChild(o);
+      });
+      sel.disabled = d.volumes.length < 2;
+      selectVolume(0);
     } catch (e) {
-      fail("解析器抛异常：" + e.message);
-      return;
+      if (id !== request) return;
+      if (bytes && !state.bytes) globalThis.moonfsClose(bytes);
+      fail("无法打开 " + label + "，" + e.message);
+    } finally {
+      if (id === request) $("loading").hidden = true;
     }
-    const ms = Math.round(performance.now() - t0);
-    $("stat").textContent += " · 探测 " + ms + " ms";
-
-    if (!d.ok) {
-      $("tree").innerHTML = "";
-      $("tree").appendChild(el("div", "empty", "没有卷"));
-      fail(d.error);
-      return;
-    }
-    state.vols = d.volumes;
-    if (d.warnings.length) $("stat").textContent += " · " + d.warnings.join(" · ");
-    state.vol = 0;
-    const sel = $("vol");
-    sel.innerHTML = "";
-    d.volumes.forEach((v) => {
-      const o = el("option", null, "#" + v.i + " " + v.fs.toUpperCase());
-      o.value = String(v.i);
-      sel.appendChild(o);
-    });
-    sel.style.display = d.volumes.length > 1 ? "" : "none";
-    $("vol-label").textContent = d.volumes.length > 1 ? "卷" : d.volumes[0].fs.toUpperCase();
-    sel.onchange = () => { state.vol = Number(sel.value); renderTree(); };
-    renderTree();
   }
 
-  function renderTree() {
-    const v = state.vols[state.vol];
-    $("tree").innerHTML = "";
+  $("vol").onchange = () => selectVolume(Number($("vol").value));
+  $("compare").onclick = () => selectVolume(1 - state.vol);
+
+  function selectVolume(index) {
+    state.vol = index;
+    $("vol").value = String(index);
+    const v = state.vols[index];
+    $("tree").replaceChildren();
+    $("preview").replaceChildren();
+    $("properties").replaceChildren();
+    $("properties").hidden = true;
     $("p-path").textContent = "/";
-    $("p-kind").textContent = v.label + (v.partition == null ? "" : " · 分区 " + v.partition + " · LBA " + v.start);
+    $("p-kind").textContent = "根目录";
     $("p-meta").textContent = "";
-    $("preview").innerHTML = "";
+    $("location").textContent = "卷 #" + index + " · " + fsName(v) +
+      (v.partition == null ? " · 裸卷" : " · 分区 " + v.partition + " · LBA " + v.start);
+    $("volume-note").hidden = !v.note;
+    $("volume-note").textContent = v.note;
+    $("compare").hidden = !state.mixed;
+    if (state.mixed) {
+      const other = state.vols[1 - index];
+      $("compare").textContent = "对照 " + fsName(other) + " 的 /big.bin →";
+    }
     if (v.root_error) { fail(v.root_error); return; }
-    if (v.note) $("preview").appendChild(el("div", "err", v.note));
-    $("preview").appendChild(el("div", "empty", "左边点一个文件"));
     const box = el("div");
     $("tree").appendChild(box);
     v.root.forEach((e) => box.appendChild(row(e, "/" + e.n, 0)));
+    if (state.mixed) {
+      const big = box.querySelector('[data-path="/big.bin"]');
+      if (big) { big.click(); return; }
+    }
+    showProperties("/");
+    $("p-meta").textContent = v.root.length + " 项";
+    $("preview").append(el("div", "empty", v.label), el("p", "empty", "选择目录查看属性，或选择文件预览内容。"));
+  }
+
+  function showProperties(path, issue) {
+    const list = $("properties");
+    list.replaceChildren();
+    list.hidden = false;
+    function field(key, title, value, cls) {
+      const div = el("div", cls);
+      const text = el("dd", null, value);
+      text.id = "attr-" + key;
+      div.append(el("dt", null, title), text);
+      list.appendChild(div);
+    }
+    const result = issue ? {ok: false, error: issue} :
+      JSON.parse(globalThis.moonfsStat(state.bytes, state.vol, path));
+    if (!result.ok) {
+      field("issue", "无法核实属性", result.error, "wide issue");
+      return;
+    }
+    const entry = result.entry;
+    const byteCount = n => Number.isSafeInteger(n) ? n + " B" : "约 " + fmtSize(n);
+    field("type", "类型", {directory: "目录", symlink: "符号链接", file: "文件"}[entry.type]);
+    field("size", "逻辑大小", byteCount(entry.size));
+    field("allocated", "数据占用", byteCount(entry.allocated));
+    field("reference", "底层标识", entry.reference);
+    field("mode", "POSIX 权限", entry.mode ? entry.mode + " " + entry.permissions : "不适用");
+    field("flags", "标志", entry.flags.join(" · ") || "无");
+    if (entry.link_target) field("target", "链接目标（不跟随）", entry.link_target, "wide");
+  }
+
+  function selectNode(node, path, entry) {
+    document.querySelectorAll(".node.sel").forEach(n => n.classList.remove("sel"));
+    node.classList.add("sel");
+    $("p-path").textContent = path;
+    $("p-kind").textContent = entry.d ? "目录" : "";
+    $("p-meta").textContent = entry.issue ? "大小未知" : fmtSize(entry.s);
+    $("preview").replaceChildren();
+    showProperties(path, entry.issue);
   }
 
   function row(entry, path, depth) {
@@ -319,16 +475,15 @@
     const caret = el("span", "caret", entry.d ? "▸" : "");
     n.appendChild(caret);
     n.appendChild(el("span", "name", entry.n));
-    if (!entry.d) n.appendChild(el("span", "size", fmtSize(entry.s)));
+    n.title = entry.issue || path;
+    if (entry.issue || !entry.d) n.appendChild(el("span", "size", entry.issue ? "未知" : fmtSize(entry.s)));
 
-    if (entry.d) {
-      n.setAttribute("aria-expanded", "false");
-      caret.onclick = () => toggleDir(n, caret, path, depth);
-      n.onclick = (ev) => { if (ev.target !== caret) toggleDir(n, caret, path, depth); };
-    } else {
-      n.onclick = () => pickFile(n, path, entry);
-    }
-    n._path = path;
+    if (entry.d) n.setAttribute("aria-expanded", "false");
+    n.onclick = () => {
+      selectNode(n, path, entry);
+      if (entry.d) toggleDir(n, caret, path, depth);
+      else pickFile(path);
+    };
     return n;
   }
 
@@ -339,10 +494,13 @@
       caret.textContent = "▸";
       if (node._kids) node._kids.remove();
       node._kids = null;
+      $("p-kind").textContent = "目录已折叠";
       return;
     }
     const res = JSON.parse(globalThis.moonfsList(state.bytes, state.vol, path));
     if (!res.ok) { fail(res.error); return; }
+    $("p-meta").textContent = res.entries.length + " 项";
+    $("preview").appendChild(el("div", "empty", res.entries.length ? "目录已展开，选择文件即可预览。" : "空目录"));
     const kids = el("div");
     if (res.entries.length === 0) {
       kids.appendChild(el("div", "empty", "  (空)"));
@@ -358,14 +516,10 @@
     caret.textContent = "▾";
   }
 
-  function pickFile(node, path, entry) {
-    document.querySelectorAll(".node.sel").forEach((n) => n.classList.remove("sel"));
-    node.classList.add("sel");
-    $("p-path").textContent = path;
-    $("p-meta").textContent = fmtSize(entry.s);
+  function pickFile(path) {
     const t0 = performance.now();
     const res = JSON.parse(globalThis.moonfsRead(state.bytes, state.vol, path, 8192));
-    const ms = Math.round(performance.now() - t0);
+    const ms = (performance.now() - t0).toFixed(1);
     if (!res.ok) { fail(res.error); return; }
     $("p-kind").textContent = res.shown === res.size ? "完整内容" : "前 " + fmtSize(res.shown) + "，共 " + fmtSize(res.size);
     $("p-meta").textContent = fmtSize(res.size) + " · 读 " + ms + " ms";
@@ -375,8 +529,7 @@
     } else {
       pre.innerHTML = hexHtml(res.data);
     }
-    $("preview").innerHTML = "";
-    $("preview").appendChild(pre);
+    $("preview").replaceChildren(pre);
   }
 
   // 十六进制：每行 16 字节，带偏移与 ASCII
@@ -418,31 +571,33 @@
   $("file").onchange = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); };
 
   function loadFile(f) {
-    const r = new FileReader();
-    r.onload = () => open(new Uint8Array(r.result), f.name);
-    r.onerror = () => fail("无法读取所选文件");
-    r.readAsArrayBuffer(f);
+    open(async () => new Uint8Array(await f.arrayBuffer()), f.name);
+    $("file").value = "";
   }
 
-  $("close").onclick = () => {
+  function closeImage() {
+    ++request;
+    if (state.bytes) globalThis.moonfsClose(state.bytes);
     state.bytes = null;
     state.vols = [];
     state.vol = 0;
-    $("vol-label").textContent = "卷";
-    $("vol").style.display = "none";
+    state.mixed = false;
+    for (const id of ["vol", "location", "volume-note", "compare", "p-kind", "p-meta",
+                      "tree", "preview", "properties", "stat", "loading", "load-error"]) {
+      $(id).replaceChildren();
+    }
     $("p-path").textContent = "/";
-    $("p-kind").textContent = "";
-    $("p-meta").textContent = "";
-    $("tree").replaceChildren();
-    $("preview").replaceChildren();
-    $("vol").replaceChildren();
-    $("file").value = "";
+    $("loading").hidden = $("load-error").hidden = true;
     $("work").classList.remove("on");
     $("landing").style.display = "";
-    $("stat").textContent = "";
+  }
+
+  $("close").onclick = () => {
+    closeImage();
+    setSampleHash("");
+    $("pick").focus();
   };
 
-  // 内置示例：NTFS 是原样 base64，ext4 是 gzip 后 base64（16 MB 压到几十 KB）
   function fromBase64(b64) {
     const bin = atob(b64);
     const out = new Uint8Array(bin.length);
@@ -450,32 +605,36 @@
     return out;
   }
 
-  $("s-ntfs").onclick = () => {
-    if (!window.SAMPLES) { fail("samples.js 没加载"); return; }
-    open(fromBase64(window.SAMPLES.ntfs), "synth-ntfs.img");
-  };
+  function sample(key, label) {
+    open(async () => {
+      if (!window.SAMPLES || !window.SAMPLES[key]) throw new Error("内置镜像未加载");
+      const data = fromBase64(window.SAMPLES[key]);
+      if (key === "ntfs") return data;
+      if (typeof DecompressionStream !== "function") {
+        throw new Error("浏览器不支持 gzip 解压，请直接拖入 testdata/" + label);
+      }
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("gzip"));
+      return new Uint8Array(await new Response(stream).arrayBuffer());
+    }, label, key.replace(/gz$/, ""));
+  }
 
-  $("s-ext4").onclick = async () => {
-    if (!window.SAMPLES) { fail("samples.js 没加载"); return; }
-    if (typeof DecompressionStream !== "function") {
-      fail("这个浏览器不支持 DecompressionStream，请直接拖入 testdata/ext4.img");
-      return;
-    }
-    try {
-      const gz = fromBase64(window.SAMPLES.ext4gz);
-      const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
-      const buf = await new Response(stream).arrayBuffer();
-      await open(new Uint8Array(buf), "ext4.img");
-    } catch (e) {
-      fail("无法打开 ext4 示例，" + e.message);
-    }
-  };
+  $("s-ntfs").onclick = () => sample("ntfs", "synth-ntfs.img");
+  $("s-ext4").onclick = () => sample("ext4gz", "ext4.img");
+  $("s-mixed").onclick = () => sample("mixedgz", "mixed-gpt.img");
 
-  // 打开分享链接和手动选择文件都等待同一个加载结果。
+  // 支持刷新打开分享链接，也处理同一页面中仅改变片段的导航。
+  function followHash() {
+    const hash = location.hash;
+    if (["#mixed", "#ntfs", "#ext4"].includes(hash)) {
+      $("s-" + hash.slice(1)).click();
+    } else if (!hash && (state.bytes || !$("loading").hidden)) {
+      closeImage();
+    }
+  }
+  window.addEventListener("hashchange", followHash);
   globalThis.moonfsReady.then((backend) => {
     $("engine").textContent = (backend === "wasm-gc" ? "Wasm (GC)" : "JS") + " 解析器已就绪，镜像仅在本地处理。";
-    if (location.hash === "#ntfs") $("s-ntfs").click();
-    if (location.hash === "#ext4") $("s-ext4").click();
+    if (request === 0) followHash();
   }).catch((e) => {
     $("engine").textContent = "解析器加载失败";
     fail(e.message);

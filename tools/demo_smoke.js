@@ -65,6 +65,16 @@ console.log("win-ntfs.img（MBR 分区内的卷）");
   check("卷起点不是 0", d.volumes[0].start > 0, String(d.volumes[0].start));
   const big = d.volumes[0].root.find((e) => e.n === "big.txt");
   check("big.txt 是 204847 B", big && big.s === 204847, big && String(big.s));
+  const windows = fs.readFileSync(path.join(root, "testdata/win-ntfs.img"));
+  const stat = JSON.parse(moonfsStat(windows, 0, "/big.txt")).entry;
+  check("压缩属性保留真实分配和逻辑大小", stat.size === 204847 && stat.allocated === 28672 &&
+    stat.flags.includes("compressed") && stat.permissions === null && stat.mode === null);
+  const split = fs.readFileSync(path.join(root, "testdata/synth-mft-split.img"));
+  const link = JSON.parse(moonfsStat(split, 0, "/link.txt")).entry;
+  check("NTFS 重解析点显示目标", link.flags.includes("reparse:symlink") &&
+    link.link_target === "\\??\\C:\\Windows\\notepad.exe");
+  const encrypted = JSON.parse(moonfsStat(split, 0, "/secret.bin")).entry;
+  check("EFS 内容不可读时属性仍可查", encrypted.flags.includes("encrypted"));
   const body = read("testdata/win-ntfs.img", 0, "/big.txt", 32);
   check("压缩文件按请求解出 32 B", body.ok && body.size === 204847 && body.shown === 32 &&
     body.data === "moonfs compression fixture line -".slice(0, 32), JSON.stringify(body));
@@ -117,8 +127,9 @@ console.log("目录错误、限长预览与卷号");
   bytes[512 + 7 * 1024] = 0; // /big.bin 的记录损坏，索引项仍有效
   const fallback = JSON.parse(moonfsList(bytes, 0, "/"));
   check("NTFS 单项损坏时保留索引中的大小和其他文件", fallback.ok &&
-    fallback.entries.some(e => e.n === "big.bin" && e.s === 1000) &&
-    fallback.entries.some(e => e.n === "hello.txt" && e.s === 14));
+    fallback.entries.some(e => e.n === "big.bin" && e.s === 1000 && e.issue) &&
+    fallback.entries.some(e => e.n === "hello.txt" && e.s === 14 && e.issue === null));
+  check("NTFS 单项损坏时 stat 有诊断", !JSON.parse(moonfsStat(bytes, 0, "/big.bin")).ok);
   check("NTFS 单项损坏后读取仍报错", !JSON.parse(moonfsRead(bytes, 0, "/big.bin", 8)).ok);
   bytes[512 + 5 * 1024] = 0; // 根目录记录签名错误
   check("根目录损坏有诊断", !JSON.parse(moonfsDescribe(bytes)).ok);
@@ -130,9 +141,10 @@ console.log("目录错误、限长预览与卷号");
   if (dirent < 0 || ext4.readUInt32LE(dirent) !== 13) throw new Error("ext4 fixture: missing inode 13");
   ext4.writeUInt32LE(4097, dirent); // 合法目录项指向卷范围之外的 inode
   const degraded = JSON.parse(moonfsList(ext4, 0, "/"));
-  check("ext4 单个 inode 不可读时显示 0 B 并保留其他文件", degraded.ok &&
-    degraded.entries.some(e => e.n === "big.bin" && e.s === 0) &&
-    degraded.entries.some(e => e.n === "hello.txt" && e.s === 14));
+  check("ext4 的 0 B 占位携带诊断，正常兄弟项无诊断", degraded.ok &&
+    degraded.entries.some(e => e.n === "big.bin" && e.s === 0 && e.issue) &&
+    degraded.entries.some(e => e.n === "hello.txt" && e.s === 14 && e.issue === null));
+  check("ext4 读不到 inode 时 stat 有诊断", !JSON.parse(moonfsStat(ext4, 0, "/big.bin")).ok);
   check("ext4 单项损坏后读取仍报错", !JSON.parse(moonfsRead(ext4, 0, "/big.bin", 8)).ok);
   ext4.writeUInt32LE(13, dirent);
   const inode16 = ext4.readUInt32LE(4096 + 8) * 4096 + 15 * 256;

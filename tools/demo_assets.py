@@ -23,19 +23,27 @@ def asset_version():
     return VERSION + "-" + digest.hexdigest()[:12]
 
 
-def build_samples():
-    ntfs = base64.b64encode((ROOT / "testdata/synth-ntfs.img").read_bytes()).decode()
-    # GzipFile 固定时间戳和 OS 字段，避免平台改变 gzip 头。
+def compressed_sample(name):
+    # 固定时间戳和 OS 字段，避免不同平台改变 gzip 头。
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=9, mtime=0) as gz:
-        with (ROOT / "testdata/ext4.img").open("rb") as image:
+        with (ROOT / "testdata" / name).open("rb") as image:
             gz.write(image.read())
-    ext4 = base64.b64encode(buffer.getvalue()).decode()
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def build_samples():
+    samples = {
+        "ntfs": base64.b64encode((ROOT / "testdata/synth-ntfs.img").read_bytes()).decode("ascii"),
+        "ext4gz": compressed_sample("ext4.img"),
+        "mixedgz": compressed_sample("mixed-gpt.img"),
+    }
     with (DEMO / "samples.js").open("w", encoding="utf-8", newline="\n") as f:
-        f.write("// 由 tools/build_demo.sh 生成，不要手改。\n")
-        f.write("// ntfs 是原始字节的 base64；ext4gz 是 gzip 之后再做 base64（16 MiB 压到几十 KB）。\n")
-        f.write("window.SAMPLES = {\n  ntfs: \"%s\",\n  ext4gz: \"%s\"\n};\n" % (ntfs, ext4))
-    print("samples.js: ntfs %d chars, ext4gz %d chars" % (len(ntfs), len(ext4)))
+        f.write("// 由 tools/build_demo.sh 生成，不要手改。后缀 gz 表示先 gzip 再 base64。\n")
+        f.write("window.SAMPLES = {\n")
+        f.write(",\n".join(f'  {key}: "{data}"' for key, data in samples.items()))
+        f.write("\n};\n")
+    print("samples.js:", ", ".join(f"{k} {len(v)} chars" for k, v in samples.items()))
 
 
 def update_pages():

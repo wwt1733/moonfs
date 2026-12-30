@@ -14,7 +14,11 @@ extern "js" fn expose_list(f : (Bytes, Int32, String) -> String) -> Unit = "(f) 
 extern "js" fn expose_read(f : (Bytes, Int32, String, Int32) -> String) -> Unit = "(f) => { globalThis.moonfsRead = f }"
 
 ///|
+extern "js" fn expose_stat(f : (Bytes, Int32, String) -> String) -> Unit = "(f) => { globalThis.moonfsStat = f }"
+
+///|
 fn main {
+  expose_stat(@core.stat)
   expose_describe(@core.describe)
   expose_list(@core.list)
   expose_read(@core.read)

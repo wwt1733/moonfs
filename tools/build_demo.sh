@@ -2,7 +2,7 @@
 # 生成 docs/demo 的三块产物：
 #   api.wasm    —— wasm-gc 后端（页面默认用它）
 #   api.js      —— js 后端（浏览器不支持 js-string builtins 时的退路）
-#   samples.js  —— 内置示例镜像（NTFS 原样，ext4 gzip 后 base64）
+#   samples.js  —— 内置示例镜像（NTFS 原样，ext4 与混合 GPT 经 gzip 后 base64）
 #
 # 两个后端是同一份 `web/core`，页面通过 moonfs.js 选后端，所以这里两个都要出。
 # api.js 是普通脚本（没有 import，双击也能跑）；api.wasm 由 moonfs.js 用

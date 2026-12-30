@@ -1,23 +1,9 @@
-// wasm-gc 后端的浏览器入口。
-//
-// 和 js 入口的区别只有一个：字节怎么进来。wasm-gc 里 `Bytes` 是 GC 堆
-// 上的数组，JavaScript 无法直接构造，所以约定用 **base64 字符串**过边界
-// （`String` 在 `use-js-builtin-string` 下就是 JS 的 String，零拷贝）。
-// 解出来的字节交给 `@core`，与 js 入口是同一份实现。
-//
-// 页面侧（`docs/demo/moonfs.js`）负责编码与实例化：
-//
-//     const bytes = await fetch(url).then(r => r.arrayBuffer());
-//     const b64 = btoa(String.fromCharCode(...new Uint8Array(bytes)));
-//     instance.exports.describe_b64(b64);
-//
-// 分块编码的细节见 loader——`String.fromCharCode(...)` 一次性展开大数组
-// 会爆栈。
+// 编码只跨边界一次。open_b64 返回不透明的 Wasm GC 引用，JS 按镜像
+// 保存引用并在后续操作中交还。没有全局的“当前镜像”，不同调用者互不覆盖。
 
 ///|
-/// base64 失败时不再往下传空字节：一张空镜像会得到"镜像不合法"这种
-/// 误导性的错误，掩盖真正的原因。
-fn decode_image(b64 : String) -> Bytes? {
+#export_name("open_b64")
+pub fn open_b64(b64 : String) -> Bytes? {
   Some(@base64.decode(b64) catch { _ => return None })
 }
 
@@ -27,21 +13,58 @@ fn bad_b64() -> String {
 }
 
 ///|
+#export_name("describe_opened")
+pub fn describe_opened(data : Bytes?) -> String {
+  match data {
+    None => bad_b64()
+    Some(bytes) => @core.describe(bytes)
+  }
+}
+
+///|
+#export_name("list_opened")
+pub fn list_opened(data : Bytes?, volume : Int32, path : String) -> String {
+  match data {
+    None => bad_b64()
+    Some(bytes) => @core.list(bytes, volume, path)
+  }
+}
+
+///|
+#export_name("stat_opened")
+pub fn stat_opened(data : Bytes?, volume : Int32, path : String) -> String {
+  match data {
+    None => bad_b64()
+    Some(bytes) => @core.stat(bytes, volume, path)
+  }
+}
+
+///|
+#export_name("read_opened")
+pub fn read_opened(
+  data : Bytes?,
+  volume : Int32,
+  path : String,
+  max : Int32,
+) -> String {
+  match data {
+    None => bad_b64()
+    Some(bytes) => @core.read(bytes, volume, path, max)
+  }
+}
+
+// 保持旧版直接调用 api.wasm 的三个单次入口可用。
+
+///|
 #export_name("describe_b64")
 pub fn describe_b64(b64 : String) -> String {
-  match decode_image(b64) {
-    None => bad_b64()
-    Some(data) => @core.describe(data)
-  }
+  describe_opened(open_b64(b64))
 }
 
 ///|
 #export_name("list_b64")
 pub fn list_b64(b64 : String, volume : Int32, path : String) -> String {
-  match decode_image(b64) {
-    None => bad_b64()
-    Some(data) => @core.list(data, volume, path)
-  }
+  list_opened(open_b64(b64), volume, path)
 }
 
 ///|
@@ -52,8 +75,5 @@ pub fn read_b64(
   path : String,
   max : Int32,
 ) -> String {
-  match decode_image(b64) {
-    None => bad_b64()
-    Some(data) => @core.read(data, volume, path, max)
-  }
+  read_opened(open_b64(b64), volume, path, max)
 }

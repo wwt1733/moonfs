@@ -1,10 +1,5 @@
-// 统一入口：优先 wasm-gc，浏览器不支持时退回 js 后端。
-//
-// 两个后端的实现是同一份 `@core`（`web/core`），差别只在字节怎么过边界：
-// js 直接把 `Uint8Array` 递进去，wasm-gc 只能递字符串，所以先 base64。
-//
-// 页面只认 `globalThis.moonfsDescribe / moonfsList / moonfsRead` 三个函数，
-// 因此换后端不需要改页面。`moonfsReady` 解析为实际用上的后端名。
+// 统一入口。moonfsReady 返回实际后端名，所有读取均返回 JSON 字符串。
+// 一次打开期间请将 Uint8Array 视为只读，复用数组写入其他内容前先 moonfsClose(bytes)。
 (function () {
   // 相对本脚本而不是相对页面：页面被放到别的路径下（比如嵌进一篇文章）
   // 时，用页面路径去 fetch 会 404。
@@ -19,20 +14,14 @@
   const WASM_URL = asset("api.wasm");
   const JS_URL = asset("api.js");
 
-  // 同一张镜像会被 describe / list / read 调很多次，每次重新编码 16 MB
-  // 是纯浪费；以数组对象本身为键缓存。
-  const encodings = new WeakMap();
-
   function toBase64(bytes) {
-    if (encodings.has(bytes)) return encodings.get(bytes);
+    if (typeof bytes.toBase64 === "function") return bytes.toBase64();
     let s = "";
     const chunk = 0x8000; // 一次展开 32K 个码元，再大就爆调用栈
     for (let i = 0; i < bytes.length; i += chunk) {
       s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
     }
-    const encoded = btoa(s);
-    encodings.set(bytes, encoded);
-    return encoded;
+    return btoa(s);
   }
 
   async function tryWasm() {
@@ -47,14 +36,24 @@
       importedStringConstants: "_",
     });
     const e = instance.exports;
-    for (const name of ["describe_b64", "list_b64", "read_b64"]) {
+    for (const name of ["open_b64", "describe_opened", "list_opened", "stat_opened", "read_opened"]) {
       if (typeof e[name] !== "function") throw new Error("wasm 缺少导出 " + name);
+    }
+    // 只保留不透明的 GC 引用，不保留大段 base64。显式关闭或键被回收后即可释放。
+    const handles = new WeakMap();
+    function open(bytes) {
+      if (handles.has(bytes)) return handles.get(bytes);
+      const handle = e.open_b64(toBase64(bytes));
+      if (handle != null) handles.set(bytes, handle);
+      return handle;
     }
     return {
       backend: "wasm-gc",
-      describe: (b) => e.describe_b64(toBase64(b)),
-      list: (b, vol, path) => e.list_b64(toBase64(b), vol, path),
-      read: (b, vol, path, max) => e.read_b64(toBase64(b), vol, path, max),
+      describe: (b) => e.describe_opened(open(b)),
+      list: (b, vol, path) => e.list_opened(open(b), vol, path),
+      stat: (b, vol, path) => e.stat_opened(open(b), vol, path),
+      read: (b, vol, path, max) => e.read_opened(open(b), vol, path, max),
+      close: (b) => { handles.delete(b); },
     };
   }
 
@@ -71,11 +70,11 @@
   async function tryJs() {
     await loadScript(JS_URL);
     // 保存原函数。下面会重新绑定全局名字，延迟查找会调用包装器自身。
-    const { moonfsDescribe: describe, moonfsList: list, moonfsRead: read } = globalThis;
-    if (![describe, list, read].every((fn) => typeof fn === "function")) {
+    const { moonfsDescribe: describe, moonfsList: list, moonfsStat: stat, moonfsRead: read } = globalThis;
+    if (![describe, list, stat, read].every((fn) => typeof fn === "function")) {
       throw new Error("api.js 未提供完整的读卷接口");
     }
-    return { backend: "js", describe, list, read };
+    return { backend: "js", describe, list, stat, read, close() {} };
   }
 
   // 在 WebAssembly 转换为 i32 前校验。否则 2^32、NaN 或小数可能变成卷 0。
@@ -94,6 +93,9 @@
     }
     globalThis.moonfsBackend = api.backend;
     globalThis.moonfsDescribe = api.describe;
+    globalThis.moonfsClose = api.close;
+    globalThis.moonfsStat = (bytes, volume, path) =>
+      validVolume(volume) ? api.stat(bytes, volume, path) : badVolume;
     globalThis.moonfsList = (bytes, volume, path) =>
       validVolume(volume) ? api.list(bytes, volume, path) : badVolume;
     globalThis.moonfsRead = (bytes, volume, path, max = 0) => {

@@ -16,8 +16,54 @@ function until(doc, ready) {
       if (ready()) { observer.disconnect(); resolve(); }
     });
     if (ready()) return resolve();
-    observer.observe(doc, {childList: true, subtree: true, characterData: true});
+    observer.observe(doc, {childList: true, subtree: true, characterData: true, attributes: true});
   });
+}
+
+// Verify both the original one-shot API and the opaque Wasm GC image handle.
+// Benchmark timings are informational and are never used as a pass threshold.
+async function checkWasm(demo, measure) {
+  const url = new URL(demo.document.querySelector('script[src*="moonfs.js"]').src);
+  url.pathname = url.pathname.replace(/moonfs\.js$/, "api.wasm");
+  const {instance} = await WebAssembly.instantiate(await (await fetch(url)).arrayBuffer(), {}, {
+    builtins: ["js-string"], importedStringConstants: "_",
+  });
+  const api = instance.exports;
+  const text = demo.SAMPLES.ntfs;
+  const handle = api.open_b64(text);
+  check(handle && typeof handle === "object", "missing opaque Wasm image reference");
+  check(api.describe_opened(handle) === api.describe_b64(text), "describe compatibility");
+  check(api.list_opened(handle, 0, "/") === api.list_b64(text, 0, "/"), "list compatibility");
+  check(api.read_opened(handle, 0, "/hello.txt", 8) === api.read_b64(text, 0, "/hello.txt", 8),
+    "read compatibility");
+  if (!measure) return "";
+
+  const gz = Uint8Array.from(atob(demo.SAMPLES.ext4gz), c => c.charCodeAt(0));
+  const stream = new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const bytes = new Uint8Array(await new Response(stream).arrayBuffer());
+  const b64 = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error);
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.readAsDataURL(new Blob([bytes]));
+  });
+  function time(read) {
+    const start = performance.now();
+    const result = JSON.parse(read());
+    const elapsed = performance.now() - start;
+    check(result.ok && result.data === "hello, m" && result.size === 14, "benchmark payload");
+    return elapsed;
+  }
+  const cached = () => demo.moonfsRead(bytes, 0, "/hello.txt", 8);
+  const single = () => api.read_b64(b64, 0, "/hello.txt", 8);
+  const median = (read, n) => Array.from({length: n}, () => time(read))
+    .sort((a, b) => a - b)[Math.floor(n / 2)].toFixed(2);
+  const first = time(cached).toFixed(2);
+  const reuse = median(cached, 31);
+  const decode = median(single, 5);
+  demo.moonfsClose(bytes);
+  return "benchmark: ext4.img /hello.txt 8 B, first " + first + " ms, cached median (31) " +
+    reuse + " ms, decode per call median (5) " + decode + " ms";
 }
 
 // Use the actual unmodified self-test and UI, including asynchronous cold-start links.
@@ -29,37 +75,79 @@ window.addEventListener("load", async () => {
     await until(self, () => output.textContent !== "running");
     const info = JSON.parse(output.textContent);
     check(info.backend === expected, JSON.stringify(info));
+    check(info.stat_ok && info.reference === "record 6" && info.size === 14, "NTFS selftest stat");
     check(info.list_ok && info.entries.includes("compressed.txt"), "NTFS listing");
     check(info.read_ok && info.read_data === "hello, moonfs\n", "NTFS selftest read");
 
     const demo = document.querySelector("#demo").contentWindow;
     const doc = demo.document;
     const get = selector => doc.querySelector(selector);
-    const version = new URLSearchParams(location.search).get("version");
+    const params = new URLSearchParams(location.search);
+    const version = params.get("version");
     check(get("h1").textContent === "moonfs " + version, "page version differs from moon.mod");
     check(await demo.moonfsReady === expected, "unexpected page backend");
     await until(doc, () => get('[data-path="/hello.txt"]') || get(".err:not([hidden])"));
     check(get("#engine").textContent.includes("已就绪"), "footer not updated");
+    const benchmark = expected === "wasm-gc" ? await checkWasm(demo, params.has("benchmark")) : "";
     get('[data-path="/hello.txt"]').click();
     check(get("#preview pre").textContent === "hello, moonfs\n", "NTFS click");
+    check(get("#attr-size").textContent === "14 B", "NTFS logical size in properties");
+    check(get("#attr-mode").textContent === "不适用", "NTFS POSIX mode");
+    check(get("#attr-reference").textContent === "record 6", "NTFS file reference");
+    get('[data-path="/compressed.txt"]').click();
+    check(get("#attr-flags").textContent === "compressed", "NTFS compressed attribute");
+    check(get("#attr-allocated").textContent === "512 B", "NTFS allocated size");
     const bytes = Uint8Array.from(atob(demo.SAMPLES.ntfs), c => c.charCodeAt(0));
     const missing = JSON.parse(demo.moonfsList(bytes, 0, "/missing"));
     check(!missing.ok && missing.error.includes("/missing"), "missing directory masked");
     for (const bad of [4294967296, 0.1, -1, NaN, "0", undefined]) {
+      check(!JSON.parse(demo.moonfsStat(bytes, bad, "/")).ok, "invalid stat volume " + bad);
       check(!JSON.parse(demo.moonfsList(bytes, bad, "/")).ok, "invalid list volume " + bad);
       check(!JSON.parse(demo.moonfsRead(bytes, bad, "/hello.txt", 10)).ok, "invalid read volume " + bad);
+    }
+
+    // Count conversions at the actual Wasm boundary; no wall-time thresholds.
+    let conversions = 0;
+    const copy = new demo.Uint8Array(bytes);
+    copy.toBase64 = () => { conversions++; return demo.btoa(String.fromCharCode(...copy)); };
+    check(JSON.parse(demo.moonfsDescribe(copy)).ok, "second image open");
+    for (let i = 0; i < 12; i++) {
+      check(JSON.parse(demo.moonfsList(copy, 0, "/")).ok, "cached list");
+      check(JSON.parse(demo.moonfsStat(copy, 0, "/big.bin")).entry.size === 1000, "cached stat");
+      check(JSON.parse(demo.moonfsRead(copy, 0, "/hello.txt", 4)).data === "hell", "cached read");
+    }
+    check(conversions === (expected === "wasm-gc" ? 1 : 0), "repeated whole-image encoding");
+    demo.moonfsClose(copy);
+    demo.moonfsClose(copy);
+    copy.fill(0);
+    check(!JSON.parse(demo.moonfsDescribe(copy)).ok, "stale image after close");
+    check(conversions === (expected === "wasm-gc" ? 2 : 0), "close did not release image");
+    check(JSON.parse(demo.moonfsStat(bytes, 0, "/hello.txt")).entry.size === 14, "other image lost");
+    demo.moonfsClose(copy);
+    if (expected === "wasm-gc") {
+      copy.toBase64 = () => "***";
+      const invalid = JSON.parse(demo.moonfsDescribe(copy));
+      check(!invalid.ok && invalid.error.includes("base64"), "bad Base64 not reported");
+      copy.toBase64 = () => demo.SAMPLES.ntfs;
+      check(JSON.parse(demo.moonfsDescribe(copy)).ok, "failed open cached");
+      demo.moonfsClose(copy);
     }
 
     get("#close").click();
     get("#s-ext4").click();
     await until(doc, () => get('[data-path="/sub"]') || get(".err:not([hidden])"));
     get('[data-path="/sub"]').click();
+    check(get("#attr-type").textContent === "目录" && get("#attr-mode").textContent.includes("drwx"),
+      "directory properties");
     get('[data-path="/sub/nested.txt"]').click();
     check(get("#preview pre").textContent.length === 100, "ext4 nested read");
     get('[data-path="/link.txt"]').click();
     check(get("#preview pre").textContent === "target-of-link", "ext4 link");
+    check(get("#attr-target").textContent === "target-of-link", "link target attribute");
+    check(get("#attr-mode").textContent === "0777 lrwxrwxrwx", "link permissions");
     // Exercise the same local-file input and volume selector as a user.
     get("#close").click();
+    check(!get("#attr-target") && !get("#preview pre") && !get("#vol").options.length, "stale state on close");
     result.textContent = "fetching mixed image";
     const image = await (await fetch("mixed-gpt.img")).blob();
     const mixed = new Uint8Array(await image.arrayBuffer());
@@ -73,19 +161,91 @@ window.addEventListener("load", async () => {
     result.textContent = "waiting for volume selector";
     await until(doc, () => get("#vol").options.length || get(".err:not([hidden])"));
     check(get("#vol").options.length === 2 && get("#vol").value === "0", "GPT volume list");
-    check(get("#p-kind").textContent.includes("分区 0 · LBA 40"), "NTFS partition");
+    check(get("#location").textContent.includes("分区 0 · LBA 40"), "NTFS partition");
     get('[data-path="/big.bin"]').click();
     check(get("#p-meta").textContent.startsWith("1000 B"), "NTFS logical size");
     check(get("#preview .hexline .bytes").textContent.toLowerCase().startsWith("0b 30 55 7a"), "NTFS payload");
     get("#vol").value = "1";
     get("#vol").dispatchEvent(new demo.Event("change"));
-    check(get("#p-kind").textContent.includes("分区 1 · LBA 85"), "ext4 partition");
+    check(get("#location").textContent.includes("分区 1 · LBA 85"), "ext4 partition");
     check(!get('[data-path="/compressed.txt"]') && get('[data-path="/unwritten.bin"]'), "stale tree");
     get('[data-path="/big.bin"]').click();
     check(get("#p-kind").textContent.includes("8.0 KiB"), "ext4 preview limit");
     check(get("#preview pre").textContent === "moonfs-ext4-fixture\n".repeat(410).slice(0, 8192),
       "ext4 payload");
-    result.textContent = "ok " + expected;
+    check(get("#attr-size").textContent === "300000 B" && get("#attr-allocated").textContent === "258048 B",
+      "ext4 sizes");
+    check(get("#attr-mode").textContent === "0644 -rw-r--r--", "ext4 permissions");
+    check(get("#location").textContent.includes("分区 1 · LBA 85"), "volume identity lost in preview");
+    check(get("#compare").hidden, "sample-specific controls shown on user input");
+    demo.moonfsClose(mixed);
+    get("#close").click();
+
+    const damaged = bytes.slice();
+    damaged[512 + 7 * 1024] = 0;
+    const damagedFiles = new demo.DataTransfer();
+    damagedFiles.items.add(new demo.File([damaged], "damaged.img"));
+    get("#file").files = damagedFiles.files;
+    get("#file").dispatchEvent(new demo.Event("change"));
+    await until(doc, () => get('[data-path="/big.bin"]') || !get("#load-error").hidden);
+    const broken = get('[data-path="/big.bin"]');
+    check(broken.querySelector(".size").textContent === "未知", "damaged entry shown as zero");
+    broken.click();
+    check(get("#attr-issue") && !get("#attr-size") && get("#preview .err"), "missing damage warning");
+    get('[data-path="/hello.txt"]').click();
+    check(!get("#attr-issue") && get("#attr-size").textContent === "14 B", "valid sibling lost");
+    get("#close").click();
+
+    // An invalid file must not leave the previous directory or properties on screen.
+    const invalidFiles = new demo.DataTransfer();
+    invalidFiles.items.add(new demo.File([new Uint8Array(4096)], "invalid.img"));
+    get("#file").files = invalidFiles.files;
+    get("#file").dispatchEvent(new demo.Event("change"));
+    await until(doc, () => !get("#load-error").hidden);
+    check(!get("#tree .node") && !get("#attr-size") && !get("#work").classList.contains("on"), "invalid input retained state");
+
+    // Resolve two asynchronous opens out of order. The latest request wins.
+    get("#s-mixed").click();
+    get("#s-ntfs").click();
+    await until(doc, () => get('[data-path="/hello.txt"]') || !get("#load-error").hidden);
+    check(get("#vol").options.length === 1 && get("#compare").hidden, "older load won");
+
+    // Reload the actual share link (with a changed query to force a new Document).
+    result.textContent = "mixed sample deep link";
+    const frame = document.querySelector("#demo");
+    await new Promise(resolve => {
+      frame.addEventListener("load", resolve, {once:true});
+      frame.src = "index.html?cold=1#mixed";
+    });
+    const fresh = frame.contentDocument;
+    const find = selector => fresh.querySelector(selector);
+    check(await frame.contentWindow.moonfsReady === expected, "mixed page backend");
+    await until(fresh, () => find("#attr-size") || !find("#load-error").hidden);
+    const verify = (index, size, reference, lba) => {
+      check(find("#vol").value === index && find("#location").textContent.includes(lba), "sample location " + index);
+      check(find("#p-path").textContent === "/big.bin" && find(".sel").dataset.path === "/big.bin", "sample selection");
+      check(find("#attr-size").textContent === size && find("#attr-reference").textContent === reference,
+        "sample metadata " + index);
+    };
+    verify("0", "1000 B", "record 7", "LBA 40");
+    check(!find("#compare").hidden && find("#preview .hexline"), "sample comparison control");
+    find("#compare").click();
+    verify("1", "300000 B", "inode 13", "LBA 85");
+    check(find("#preview pre").textContent.startsWith("moonfs-ext4-fixture"), "sample ext4 text");
+    find("#vol").value = "0";
+    find("#vol").dispatchEvent(new frame.contentWindow.Event("change"));
+    verify("0", "1000 B", "record 7", "LBA 40");
+    find("#close").click();
+    find("#s-mixed").click();
+    await until(fresh, () => find("#attr-size") || !find("#load-error").hidden);
+    verify("0", "1000 B", "record 7", "LBA 40");
+    check(frame.contentWindow.location.hash === "#mixed", "missing sample share link");
+    frame.contentWindow.location.hash = "#ext4";
+    await until(fresh, () => find("#vol").options.length === 1 || !find("#load-error").hidden);
+    check(find("#location").textContent.includes("ext4") && find("#compare").hidden, "hash-only navigation");
+    find("#close").click();
+    check(!frame.contentWindow.location.hash, "closed sample still in URL");
+    result.textContent = "ok " + expected + (benchmark ? "\n" + benchmark : "");
   } catch (error) {
     result.textContent += ": " + String(error.stack || error);
   } finally {

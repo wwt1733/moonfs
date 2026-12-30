@@ -1,18 +1,5 @@
-// 浏览器侧三个出口的公共实现。
-//
-// 单独拆出来是因为要同时服务两个入口：`web/api` 编译到 js（用
-// `extern "js"` 把函数挂到 `globalThis`），`web/wasm` 编译到 wasm-gc
-// （用 `link.wasm-gc.exports` 导出）。两者的差别只在"字节怎么进来"：
-// js 直接给 `Uint8Array`，wasm-gc 只能给字符串，所以在那一侧先 base64
-// 解码再调到这里。
-//
-// 这里不碰 DOM，也不读文件：进来的是字节，出去的是 JSON。保持无状态
-// ——每次调用都从字节重新解析，页面因此不会和解析器持有的中间状态分叉。
-// 卷探测与目录/内容读取全部走 `@vfs`，和 CLI、examples/walk 同一条路径。
-
-// ---------------------------------------------------------------------------
-// 出口
-// ---------------------------------------------------------------------------
+// JS 与 Wasm GC 入口共用的浏览器 API。解码后的镜像字节由调用方管理。
+// 不接触 DOM 或宿主文件，卷探测与读操作均复用 CLI 所用的 VFS。
 
 ///|
 /// 探测镜像：裸卷优先，否则读分区表逐个试。返回卷列表与每个卷的根目录。
@@ -46,7 +33,7 @@ pub fn describe(data : Bytes) -> String {
     }
     volumes.push({
       "i": @json.to_json(i),
-      "start": Json::number(vol.start_lba.to_double()),
+      "start": @presentation.number(vol.start_lba),
       "partition": match scan.partition_index(vol) {
         Some(index) => @json.to_json(index)
         None => Json::null()
@@ -61,7 +48,7 @@ pub fn describe(data : Bytes) -> String {
   let warnings = scan.issues.map(fn(err) { @vfs.describe_error(err) })
   let result : Json = {
     "ok": true,
-    "size": Json::number(img.size().to_double()),
+    "size": @presentation.number(img.size()),
     "volumes": Json::array(volumes),
     "warnings": @json.to_json(warnings),
   }
@@ -89,6 +76,23 @@ pub fn list(data : Bytes, volume : Int32, path : String) -> String {
 }
 
 ///|
+/// 单独读取属性，文件内容不可预览时仍能查看元数据。
+pub fn stat(data : Bytes, volume : Int32, path : String) -> String {
+  let img = @block.Image::from_bytes(data) catch {
+    _ => return err_json("镜像不合法")
+  }
+  let entry = @vfs.scan(img).volume(volume).stat(path) catch {
+      err => return err_json(@vfs.describe_error(err))
+    }
+  let result : Json = {
+    "ok": true,
+    "path": @json.to_json(path),
+    "entry": @presentation.entry_json(entry),
+  }
+  result.stringify()
+}
+
+///|
 /// 预览文件前缀。文件逻辑大小来自元数据，仅读取预览所需的块或压缩单元。
 pub fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String {
   let img = @block.Image::from_bytes(data) catch {
@@ -107,7 +111,7 @@ pub fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String 
   }
   let result : Json = {
     "ok": true,
-    "size": Json::number(total.to_double()),
+    "size": @presentation.number(total),
     "shown": @json.to_json(head.length()),
     "kind": @json.to_json(kind),
     "data": @json.to_json(payload),
@@ -118,11 +122,16 @@ pub fn read(data : Bytes, volume : Int32, path : String, max : Int32) -> String 
 ///|
 fn entries_json(vol : @vfs.Volume, path : String) -> Json raise @vfs.VfsError {
   let out : Array[Json] = []
-  for entry in vol.list(path) {
+  for item in vol.list_with_status(path) {
+    let entry = item.entry
     out.push({
       "n": @json.to_json(entry.name),
-      "s": Json::number(entry.size.to_double()),
+      "s": @presentation.number(entry.size),
       "d": @json.to_json(entry.directory),
+      "issue": match item.issue {
+        Some(err) => @json.to_json(@vfs.describe_error(err))
+        None => Json::null()
+      },
     })
   }
   Json::array(out)
