@@ -4,9 +4,21 @@
 
 MoonFS 直接读取磁盘镜像，无需挂载或管理员权限。可以在命令行查分区、列目录、核对文件大小和权限、提取文件，也可以在浏览器中预览内容。解析核心由 MoonBit 编写，不依赖外部文件系统库。
 
-[打开 NTFS 演示](https://wwt1733.github.io/moonfs/demo/#ntfs) · [申报书](docs/proposal.md) · [Windows 验证记录](docs/verification-windows.md) · [CI 运行记录](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml) · [Apache-2.0](LICENSE)
+[打开双卷演示](https://wwt1733.github.io/moonfs/demo/#mixed) · [申报书](docs/proposal.md) · [Windows 验证记录](docs/verification-windows.md) · [CI 运行记录](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml) · [Apache-2.0](LICENSE)
 
-**版本范围**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) 对应 [12 月 19 日的发布提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)，提供统一卷接口、`scan` 诊断和 `read_prefix` 限长预览。12 月 30 日的仓库修订增加了导出覆盖保护，修正了空的 NTFS 非常驻流、超大偏移和遍历示例报错时的退出码。下文按仓库源码说明，线上演示也使用修订后的解析器。这些修订尚未发布到 Mooncakes。
+**先用同一路径核对两个卷。** 打开演示会选中 NTFS 上的 `/big.bin`，逻辑大小为 1000 B，内容以 `0b 30 55 7a` 开头。点击“对照 ext4 的 /big.bin”，同一路径变为 300000 B 的稀疏文件，开头是 `moonfs-ext4-fixture`。两份文件都来自仓库的 [混合 GPT 镜像](testdata/mixed-gpt.img)。
+
+**版本范围**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) 对应 [12 月 19 日的发布提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)，已提供 `scan` 和 `read_prefix`。本文按 12 月 30 日的仓库源码说明。新增的 `list_with_status`、命令行 JSON、导出覆盖保护、空数据流与偏移边界修复，以及演示页改进尚未发布到 Mooncakes。
+
+## 11 月与 12 月的变化
+
+| 核对项 | [11 月末源码](https://github.com/wwt1733/moonfs/tree/c940e13b9380e0776b8ca5f2d0e5ac5fe7d8d684) | 12 月仓库源码 |
+| --- | --- | --- |
+| 解析与选卷 | 已有 NTFS、ext4 解析核心。CLI 只打开 NTFS，网页单独探测卷 | CLI、递归示例和网页共用 [VFS](src/vfs/vfs.mbt)，可读卷按连续序号选择，保留原分区槽号和 LBA |
+| 查看属性 | CLI 没有 `stat` | 可核对逻辑大小、数据占用、底层标识、ext4 权限、标志和链接目标。五个查询命令支持 `--json` |
+| 内容与提取 | 已有二进制导出。`cat` 有损解码并追加换行 | `cat` 保留文本换行，拒绝二进制。`--out` 与 `export` 保留原字节并检查目标是否已存在 |
+| 在线演示 | JS 解析，内置两个单卷示例 | 默认 Wasm-GC，支持 JS 回退、按镜像复用解码结果、混合 GPT 同路径对照和属性面板 |
+| MoonBit 测试 | 78 项 | 116 项，另有 CLI、示例和浏览器端到端检查 |
 
 ## 安装与快速上手
 
@@ -58,12 +70,44 @@ ext4 的 `/big.bin` 在第 30 到 40 个逻辑块之间有洞（从 0 编号，�
 | `moonfs streams <image> [path]` | 列出命名数据流，默认 `/` |
 | `moonfs export <image> <path>[:stream] <file>` | 将默认流或 NTFS 命名流导出到本地 |
 
+### 供脚本使用的 JSON
+
+在 `info`、`partitions`、`ls`、`stat`、`streams` 上加 `--json`，成功时 stdout 仅有一行 JSON。失败时退出码非零，诊断写入 stderr。脚本应先检查退出码，再解析 stdout。`cat` 和 `export` 不接受 `--json`。用 `--` 保护后面以双横线开头的文件名。
+
+```sh
+moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin --volume 1 --json
+```
+
+该命令输出以下对象，为便于阅读在此换行。
+
+```json
+{
+  "volume": 1,
+  "path": "/big.bin",
+  "entry": {
+    "name": "big.bin", "type": "file",
+    "size": 300000, "allocated": 258048,
+    "mode": "0644", "permissions": "-rw-r--r--",
+    "reference": "inode 13", "flags": ["sparse"],
+    "link_target": null, "issue": null
+  }
+}
+```
+
+| 命令 | 主要字段 |
+| --- | --- |
+| `info` | `image`、`size`、`sector_size`、`sector_count`、`partitions`、`volumes` 与扫描诊断 `warnings`。裸卷的 `partition` 为 `null` |
+| `partitions` | `partitions` 数组，保留原索引、分区方案、起始扇区、扇区数及方案特有字段 |
+| `ls`、`stat`、`streams` | 均含 `volume` 和 `path`，分别返回 `entries` 数组、`entry` 对象和 `streams` 数组 |
+
+大小是以字节为单位的整数。读取超过 2⁵³−1 的数值时，调用方应使用保留大整数精度的 JSON 解析器。NTFS 的 `mode` 和 `permissions` 为 `null`。未取得链接目标时 `link_target` 为 `null`。
+
 ### 选卷与错误
 
 - `info` 和 `partitions` 查看整张镜像，不接受 `--volume`。另外五个命令都支持 `--volume <n>`，省略时选 `#0`。无效数字、负数、溢出、卷号越界、参数缺失或重复选项会以非零状态退出。
 - `info` 的 `#n` 是从 0 开始的可读卷序号。空槽、未知格式和无法打开的分区不占用卷号。`partition` 是从 0 开始的原表项槽号，`start_lba` 是起始扇区。裸卷从 LBA 0 开始，没有分区号。CLI 和网页使用同一套编号。
 - 扫描先检查偏移 0 处的裸卷，再尝试分区表。找到有效分区表但打不开卷时，`info` 仍可显示分区数、0 个可读卷和相关诊断。文件操作需要能打开的卷。遇到已识别的 ext4 不支持特性会保留名称或位值。
-- 按目录项名称精确匹配路径。`ls` 会跳过 `.` 和 `..`，单项元数据损坏时尽量列出其余内容。NTFS 记录读取失败时保留目录索引自带的大小。ext4 读不到 inode 时以 0 B 占位，计算 extent 占用失败时仅占用值退为 0。需要核对单个文件时用 `stat`，它会报告相关记录或 extent 解析错误。
+- 按目录项名称精确匹配路径。`ls` 跳过 `.` 和 `..`。单个条目的元数据损坏时，其他条目仍可列出。文本列表用 `?` 标注该项并向 stderr 写警告。`ls --json` 保留名称和底层标识，在 `issue` 中说明原因，无法核实的大小、类型、权限和标志为 `null`。针对损坏条目的 `stat` 会报错。
 
 ### 文本、二进制和命名流
 
@@ -105,7 +149,7 @@ options(
 fn show_header(img : @block.Image) -> Unit raise @vfs.VfsError {
   let scan = @vfs.scan(img)
   for issue in scan.issues {
-    println(@vfs.describe_error(issue))
+    eprintln(@vfs.describe_error(issue))
   }
   let vol = scan.volume(0)
   let (head, total) = vol.read_prefix("/big.bin", 64L)
@@ -123,7 +167,9 @@ fn main raise {
 
 `@vfs.open(img)` 打开第一个可读卷，`@vfs.detect(img)` 只返回卷数组。需要检查原分区或部分失败时用 `@vfs.scan(img)`。完整内容可调用 `vol.read(path)`，命名流可调用 `vol.read_stream(path, name)`。`VfsError` 区分 `NotFound`、`Unsupported` 和 `Corrupt`。
 
-[可运行示例](examples/walk/main.mbt) 依次遍历每个可读卷，打印路径、文件大小、标志、命名流和能取得的链接目标。深度上限为 32，链接不跟随。示例只接受一个镜像路径。参数错误、镜像读取失败、无可读卷或卷遍历失败时，进程以非零状态退出。
+仓库版的 `vol.list_with_status(path)` 返回 `ListedEntry` 数组，逐项提供 `entry` 和可选错误 `issue`。已有的 `vol.list(path)` 仍返回 `Entry` 数组，NTFS 记录损坏时可回退到目录索引值，ext4 无法读取 inode 时大小可能以 0 占位。需要区分空文件与损坏条目时，检查 `issue` 或使用 `stat`。
+
+[可运行示例](examples/walk/main.mbt) 依次遍历每个可读卷，打印路径、文件大小、标志、命名流和能取得的链接目标。深度上限为 32，链接不跟随。单个条目损坏时标为 `?`，继续访问可读的兄弟项。示例只接受一个镜像路径。参数错误、镜像读取失败、无可读卷或卷遍历失败时，进程以非零状态退出。
 
 ```sh
 moon run examples/walk --target js -- testdata/synth-ntfs.img
@@ -152,9 +198,10 @@ moon run examples/walk --target js -- testdata/mixed-gpt.img
 | [src/ntfs](src/ntfs/stream.mbt) | 引导扇区、MFT、USA 修复、属性及其扩展记录、目录索引、数据流与 LZNT1 |
 | [src/ext4](src/ext4/stream.mbt) | 超级块、块组描述符、inode、extent 树、目录、符号链接与文件数据 |
 | [src/vfs](src/vfs/vfs.mbt) | [卷扫描](src/vfs/scan.mbt)、路径解析、统一目录项、文件及命名流接口 |
+| [internal/presentation](internal/presentation/entry.mbt)、[internal/diagnostics](internal/diagnostics/stderr.mbt) | CLI 与网页共用的元数据格式，以及 CLI 和遍历示例的标准错误输出 |
 | [cmd/main](cmd/main/main.mbt)、[examples/walk](examples/walk/main.mbt)、[web/core](web/core/core.mbt) | 共用 VFS 的命令行、递归示例与浏览器接口 |
 
-增加文件系统需要实现相应的结构解析、卷探测和各项 VFS 操作。宿主文件读写、终端输出、JS 桥接与网页交互由各自入口负责。解析核心不使用 FFI，CLI 使用 `moonbitlang/x/fs` 及按后端选择的标准输出接口。
+增加文件系统需要实现相应的结构解析、卷探测和各项 VFS 操作。宿主文件读写、终端输出、JS 桥接与网页交互由各自入口负责。解析核心不使用 FFI，CLI 使用 `moonbitlang/x/fs` 及各后端的标准输出接口。rc3 的 Wasm-GC 命令行通过 `moonrun` 的 WASI `fd_write` 写 stderr，网页无需该接口。
 
 ## 支持范围
 
@@ -177,22 +224,28 @@ moon run examples/walk --target js -- testdata/mixed-gpt.img
 
 ## 浏览器演示
 
-可以选择页面的内置 NTFS、ext4 示例，或拖入本地镜像。文件解析在浏览器内完成，页面不上传所选镜像。打开 [在线演示](https://wwt1733.github.io/moonfs/demo/#ntfs) 可直接加载 NTFS 示例，页眉显示版本号。测试当前源码时，先在项目根目录执行以下命令，再打开 [本地 NTFS 示例](http://127.0.0.1:8765/#ntfs)。
+[混合 GPT](https://wwt1733.github.io/moonfs/demo/#mixed) 会自动选中 `/big.bin`，切卷后仍选中这个路径。也可以打开 [NTFS](https://wwt1733.github.io/moonfs/demo/#ntfs)、[ext4](https://wwt1733.github.io/moonfs/demo/#ext4) 或拖入本地镜像。属性面板与内容预览分开，切换文件时仍可看到卷号、原分区槽号和起始 LBA。文件在浏览器内解析，不上传。可用[自检页](https://wwt1733.github.io/moonfs/demo/selftest.html)查看后端和读卷结果。
+
+在项目根目录执行下列命令后，打开 [本地双卷示例](http://127.0.0.1:8765/#mixed)。
 
 ```sh
 bash tools/build_demo.sh
 python -m http.server 8765 --bind 127.0.0.1 --directory docs/demo
 ```
 
-[构建脚本](tools/build_demo.sh) 生成 `docs/demo/api.wasm`、`api.js` 和 `samples.js`。[资源脚本](tools/demo_assets.py) 根据模块版本和资源内容更新主页与自检页的缓存标识。内置的 NTFS 样本约 22 KiB，ext4 样本为 16 MiB，后者用 gzip 压缩后嵌入。只需查看现有演示文件时可以省略构建步骤。
+[构建脚本](tools/build_demo.sh) 生成 `docs/demo/api.wasm`、`api.js` 和 `samples.js`。[资源脚本](tools/demo_assets.py) 根据模块版本和资源内容更新主页与自检页的缓存标识。内置的 NTFS 样本约 22 KiB，ext4 和混合 GPT 样本约为 16 MiB，均经 gzip 压缩后嵌入。只需查看现有演示文件时可以省略构建步骤。
 
-[加载器](docs/demo/moonfs.js) 先初始化 [wasm-gc 入口](web/wasm)，失败时加载 [JS 入口](web/api/api.mbt)。前者用 base64 字符串传递字节，后者接收 `Uint8Array`。页面等待 `moonfsReady` 后再打开示例，页脚显示实际后端。两个入口都调用 `web/core` 并返回 JSON 字符串。
+[加载器](docs/demo/moonfs.js) 先初始化 [wasm-gc 入口](web/wasm)，失败时加载 [JS 入口](web/api/api.mbt)。页面等待 `moonfsReady` 后再打开示例，页脚显示实际后端。四个查询接口都调用 `web/core` 并返回 JSON 字符串。
+
+Wasm-GC 在首次读取时解码一次整张镜像，加载器以 `Uint8Array` 对象为键，通过 `WeakMap` 保存 Wasm GC 引用。后续操作复用解码后的字节。JS 后端直接使用传入的数组。在一次打开期间请保持数组内容不变，关闭或原地改写前调用 `moonfsClose(bytes)`。关闭会解除引用，实际回收时间由运行时决定。
 
 | 接口 | 返回信息 |
 | --- | --- |
 | `moonfsDescribe(bytes)` | 可读卷、原分区号、起始 LBA、根目录及诊断。裸卷分区号为 `null` |
-| `moonfsList(bytes, volume, path)` | 目录项。不存在或读取失败时 `ok=false`，空目录成功返回空数组 |
+| `moonfsList(bytes, volume, path)` | 目录项。单项损坏时 `issue` 非空，页面显示“未知”。目录读取失败时 `ok=false`，空目录成功返回空数组 |
+| `moonfsStat(bytes, volume, path)` | `entry` 与 CLI 的 `stat --json` 使用相同的属性字段，不跟随链接 |
 | `moonfsRead(bytes, volume, path, max)` | 逻辑长度、实际显示字节数、文本或十六进制。页面请求 8192 B，整数 `max` 省略或非正时取 4096 B，最多 65536 B |
+| `moonfsClose(bytes)` | 清除该数组的 Wasm 引用，可重复调用，无返回值。JS 后端无需缓存 |
 
 通过 `moonfs.js` 调用时，`volume` 取自 `moonfsDescribe` 返回的卷序号 `i`。两个后端都会先检查非负整数和 32 位有符号数上限，再由 VFS 按镜像中的实际卷数校验。错误返回 `ok=false`，不会改选默认卷。
 
@@ -212,7 +265,7 @@ moon fmt --check
 
 `moon.mod` 的默认目标为 `wasm`。原生构建需要 C 工具链。Windows 上的 rc3 原生运行时要求 MSVC，只有 MinGW 时可在装有 GCC 和 Linux 版 MoonBit 的 WSL 里运行 native 命令，或先按快速上手验证 JS 目标。
 
-仓库有 **108 项 MoonBit 测试**，包括 [9 项 VFS 基础测试](tests/e2e/vfs_test.mbt) 和 [5 项卷与错误回归](tests/e2e/volume_regression_test.mbt)。0.4.1 发布时有 101 项。后续新增的 7 项覆盖字节范围、扇区换算、GPT 表项、跨卷起始偏移、空的非常驻流、簇列表边界和 [Windows 实盘格式样本](tests/e2e/windows_test.mbt) 中的 `$Repair` 文件。
+仓库有 **116 项 MoonBit 测试**。11 月末有 78 项，0.4.1 发布时有 101 项。此后 15 项新增测试覆盖字节与扇区边界、GPT、跨卷读取、NTFS 空流与重解析点、JSON 选项及大整数等。可从 [VFS 基础](tests/e2e/vfs_test.mbt)、[卷与错误回归](tests/e2e/volume_regression_test.mbt)、[Windows 样本](tests/e2e/windows_test.mbt) 开始核对。固定 PCG 种子的[性质测试](tests/e2e/properties_test.mbt)比较随机扇区与原始切片、限长与完整读取、裸卷与 GPT 内同一卷，[GPT 检查](src/partition/gpt_test.mbt)覆盖随机单比特改动、截断和头部填充。
 
 以下独立检查另用 Python 3.10 或更新版本、Node.js、Bash 和 Chrome 或 Chromium。`CHROME_BIN` 可指定浏览器可执行文件。先完成上面的检查和 JS 发布构建。
 
@@ -227,10 +280,11 @@ node tools/demo_smoke.js
 python tools/browser_smoke.py
 ```
 
-- [快速上手检查](tools/readme_smoke.py) 运行 JS 发布构建产物，核对双卷元数据、文本字节和遍历输出。它将本页的 MoonBit 示例复制到临时包中，编译运行并验证 `ntfs 64/1000`。
-- [CLI 回归](tools/cli_regression.py) 在临时文件上检查错误退出、拒绝覆盖、文本与二进制、命名流、有效数据长度、分区空槽、逐卷导出，以及重建后的 GPT 主备头和表项 CRC。也可以传入 `--target wasm` 或 `--target wasm-gc`。
-- [Node 检查](tools/demo_smoke.js) 调用重建的 JS 接口，覆盖路径与根目录错误、单项损坏时的列表行为、卷号、符号链接、预览上限和超过 4 GiB 的逻辑稀疏文件。[Chrome 检查](tools/browser_smoke.py) 用本机 HTTP 服务分别验证默认 wasm-gc 和强制 JS 回退，包括冷启动、文件选择、目录点击、混合卷切换、卷号溢出和预览长度。
-- [CI](.github/workflows/ci.yml) 在 Linux、macOS、Windows 检查 `moonc` 最低版本，构建并测试 JS 发布版，复现本页示例。Linux 还检查、构建和测试四个编译目标，核对测试数非零且零失败，并测试 native 发布版。集成检查会比对 JS 与 wasm-gc 的选定命令及示例输出，核验导出字节与 `$AttrDef` 的固定 SHA-256。演示文件在重建前后都经过 Chrome 检查。功能失败会中止任务，跨平台构建的文件差异只产生警告。
+- [快速上手检查](tools/readme_smoke.py) 运行 JS 发布构建产物，核对双卷元数据、JSON 示例、失败时的 stderr、文本字节和遍历输出。它将本页的 MoonBit 示例复制到临时包中，编译运行并验证 `ntfs 64/1000`。
+- [CLI 回归](tools/cli_regression.py) 在临时文件上检查五个 JSON 命令、错误退出、损坏条目、拒绝覆盖、文本与二进制、命名流、有效数据长度、分区空槽、逐卷导出，以及重建后的 GPT 主备头和表项 CRC。也可以传入 `--target wasm` 或 `--target wasm-gc`。
+- [Node 检查](tools/demo_smoke.js) 调用重建的 JS 接口，覆盖路径与根目录错误、单项损坏时的列表行为、卷号、符号链接、预览上限和超过 4 GiB 的逻辑稀疏文件。[Chrome 检查](tools/browser_smoke.py) 用本机 HTTP 服务分别验证默认 wasm-gc 和强制 JS 回退，包括分享链接冷启动、文件选择、目录与属性、损坏条目、双卷切换、关闭重开、卷号溢出和预览长度。连续执行 36 次查询时，Wasm-GC 加载器只转换一次镜像。
+- 可选命令 `python tools/browser_smoke.py --benchmark` 从 16 MiB 的 `ext4.img` 读取 `/hello.txt` 的前 8 B。分别报告首次调用、复用镜像 31 次的中位耗时，以及每次从已编码字符串重新解码 5 次的中位耗时。各次都校验内容，CI 不设置耗时阈值。
+- [CI](.github/workflows/ci.yml) 在 Linux、macOS、Windows 检查 `moonc` 最低版本，构建并测试 JS 发布版，复现本页示例。Linux 还检查、构建和测试四个编译目标，核对测试数非零且零失败，并测试 native 发布版。集成检查会在四个目标上核验 JSON 和 stderr，比对 JS 与 wasm-gc 的选定命令及示例输出，核验导出字节与 `$AttrDef` 的固定 SHA-256。演示文件在重建前后都经过 Chrome 检查。功能失败会中止任务，跨平台构建的文件差异只产生警告。
 
 ### 镜像与预期结果
 
