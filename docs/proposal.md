@@ -1,8 +1,8 @@
-# MoonFS 0.4.1 · 用统一卷接口读取 NTFS 和 ext4
+# MoonFS · 用统一卷接口读取 NTFS 和 ext4
 
 - **参赛者**：王文挺｜联系方式见报名问卷（公开仓库不放手机号）
 - **项目仓库**　[GitHub](https://github.com/wwt1733/moonfs) · [GitLink 镜像](https://gitlink.org.cn/wwt1733/moonfs)
-- **申报版本**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) · [在线演示](https://wwt1733.github.io/moonfs/demo/#ntfs) · [持续集成](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml)
+- **交付版本**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) · [12 月 30 日仓库修订](https://github.com/wwt1733/moonfs/tree/main) · [在线演示](https://wwt1733.github.io/moonfs/demo/#ntfs) · [持续集成](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml)
 - **申报方向**　存储基础设施 / 文件系统解析，原创实现，Apache-2.0
 - **项目类别**　已有项目。11 月以 MoonFS 通过初审，本次按 12 月赛的实质新增工作申报。
 
@@ -26,9 +26,10 @@
 | 12 月，`f85b260`、`dfd2160` | 新增 `src/vfs`，接通两个格式的 CLI、网页和示例。加入 `stat`、按卷选择、ext4 权限显示和混合 GPT 样本。 |
 | 12 月，`89674cc`、`95ff595`、`82aa5ac` | 增加二进制导出检查、浏览器 wasm-gc 入口与浏览器构建验证。 |
 | 12 月 5 日，0.4.0 | 已发布到 [Mooncakes](https://mooncakes.io/docs/wwt1733/moonfs)，发布记录见 `acef2b4`。该基线有 87 项测试。 |
-| 12 月 19 日，0.4.1 | 统一跨入口卷号和错误处理，修复 NTFS 有效数据长度、ext4 文件标志和 GPT 备份表，完善浏览器回退与限长预览，新增 14 项 MoonBit 回归测试。 |
+| 12 月 19 日，0.4.1 | 统一跨入口卷号和错误处理，修复 NTFS 有效数据长度、ext4 文件标志和混合镜像生成脚本的 GPT 备份表位置，完善浏览器回退与限长预览，新增 14 项 MoonBit 回归测试。 |
+| 12 月 30 日，仓库修订 | 增加导出覆盖保护，修复 Windows 空数据流解析、超大偏移和遍历报错的退出码。新增 7 项 MoonBit 测试，使用 moonc 1.0.0-rc3 验证四个编译目标。 |
 
-本次申报对应 `wwt1733/moonfs@0.4.1`。可用 `moon add wwt1733/moonfs@0.4.1` 安装库，以下命令在该版本的源码仓库中执行。已有的 MFT、LZNT1、extent 树和 htree 目录读取能力归入前期成果。
+已发布的库可用 `moon add wwt1733/moonfs@0.4.1` 安装，对应 [12 月 19 日的提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)。12 月 30 日的修订仅在源码仓库和在线演示中提供，库的公开接口保持不变。以下核验步骤以 GitHub 仓库源码为准。已有的 MFT、LZNT1、extent 树和 htree 目录读取能力归入前期成果。
 
 ## 三、设计与交付
 
@@ -42,7 +43,7 @@
 新增格式需实现其结构解析、探测、几何信息和各项卷操作的适配。现有三个入口可复用 VFS 的逻辑，各自负责参数、展示和宿主输入输出。
 
 - [命令行](../cmd/main/main.mbt) 提供七个子命令。`info` 和 `partitions` 查看整张镜像，拒绝 `--volume`。`ls`、`stat`、`cat`、`streams`、`export` 支持按卷选择。`stat` 给出类型、两种大小、底层标识及标志，ext4 另显示 `i_mode`。
-- [递归示例](../examples/walk/main.mbt) 依次列出所有可读卷的目录树、文件大小、标志、命名流和可取得的链接目标，深度上限为 32，链接不跟随。
+- [递归示例](../examples/walk/main.mbt) 依次列出所有可读卷的目录树、文件大小、标志、命名流和可取得的链接目标，深度上限为 32，链接不跟随。 参数不正确、镜像打不开、没有可读卷或遍历失败时，示例返回非零退出码。
 - [浏览器](demo/index.html) 通过 [web/core](../web/core/core.mbt) 探测卷、列目录和预览文件。默认加载 wasm-gc，初始化失败时回退到 JS。页面请求文件开头 8 KiB，接口上限为 64 KiB。预览会解析必要的元数据和压缩单元，整张输入镜像仍需放入内存。
 
 ## 四、关键行为与应用
@@ -51,17 +52,21 @@
 
 **核对镜像构建结果。** 例如可以在 CI 中校验文件权限和数据分配。ext4 样本的 `/hello.txt` 显示 `0644 (-rw-r--r--)`，`/sub` 显示 `0755 (drwxr-xr-x)`。`/sparse.bin` 有 100000 B 的逻辑长度，数据占用为 0 B，标为稀疏。`/unwritten.bin` 有 40000 B，已分配 40960 B，读出全零，不标为稀疏。遇到坏的 extent 树，`stat` 报错。
 
-**按原始字节导出。** NTFS 非常驻数据只在有效数据长度内读取，超过该位置、仍在逻辑文件长度内的部分补零。`cat` 只向终端输出无 NUL 的合法 UTF-8，不追加换行。`cat --out` 和 `export` 可保存二进制与命名流。缺参数、把目录当文件导出或写入失败均以非零状态退出。
+**按原始字节导出。** NTFS 非常驻数据只在有效数据长度内读取，超过该位置、仍在逻辑文件长度内的部分补零。`cat` 只向终端输出无 NUL 的合法 UTF-8，不追加换行。`cat --out` 和 `export` 可保存二进制与命名流。缺参数、把目录当文件导出或写入失败均以非零状态退出。 仓库版导出前会检查目标是否已存在，拒绝覆盖已有文件。复现导出时请使用新的目标路径。
 
 **区分目录、路径和格式错误。** 目录不存在或无法解析会返回错误。列表中单项元数据损坏时尽量保留其他文件，NTFS 回退到目录项自带的大小，ext4 无法读取 inode 时显示 0 B。ext4 的 `streams` 对已存在的路径返回空列表，路径不存在时报错。NTFS 重解析点可显示类型和目标，ext4 符号链接读出目标字节，均不跟随。
 
 ## 五、评审核验步骤
 
-安装 MoonBit 和 Node.js 后，在项目根目录执行以下命令。仓库内已有测试镜像。
+安装 [MoonBit 工具链](https://www.moonbitlang.com/download)、Git 和 Node.js。`moon version --all` 中的 `moonc` 版本应为 1.0.0-rc3 或更高。仓库内已有测试镜像，以下命令不需要挂载镜像或安装 C 编译器。
 
 ```sh
+git clone https://github.com/wwt1733/moonfs.git
+cd moonfs
+moon version --all
 moon update
 moon check --deny-warn
+moon build cmd/main examples/walk --target js --release --deny-warn
 moon run cmd/main --target js -- info testdata/mixed-gpt.img
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin --volume 1
@@ -69,14 +74,14 @@ moon run examples/walk --target js -- testdata/synth-ntfs.img
 moon test --target js --deny-warn
 ```
 
-- **四个编译目标。** 0.4.1 有 101 项 MoonBit 测试，比 0.4.0 多 14 项。其中 [VFS 基础测试](../tests/e2e/vfs_test.mbt) 9 项，[卷与错误回归](../tests/e2e/volume_regression_test.mbt) 4 项。工作流显式指定 `native`、`wasm`、`wasm-gc`、`js`，检查非零测试数和零失败。浏览器及 Python 脚本另计。
-- **样本与命令行。** ext4 样本由 e2fsprogs 创建，覆盖 400 个子项的 htree 目录。NTFS 使用合成样本和 [Windows 生成的镜像](verification-windows.md)。[命令行回归](../tools/cli_regression.py) 核验两卷导出的文件内容、带空槽的 MBR、GPT 主备表位置及 CRC、有效长度、错误退出码和文本字节。[CI](../.github/workflows/ci.yml) 还比对跨后端输出及真实 `$AttrDef` 的固定摘要。
+- **构建与测试。** 12 月 19 日发布的 0.4.1 有 101 项 MoonBit 测试。当前仓库有 108 项，其中 [VFS 基础测试](../tests/e2e/vfs_test.mbt) 9 项，[卷与错误回归](../tests/e2e/volume_regression_test.mbt) 5 项。Linux 工作流逐一构建和测试 `native`、`wasm`、`wasm-gc`、`js`，检查非零测试数和零失败。Linux、macOS、Windows 还对 JS 发布版执行 [README 示例检查](../tools/readme_smoke.py)。脚本与浏览器检查另计。
+- **样本与命令行。** ext4 样本由 e2fsprogs 创建，覆盖 400 个子项的 htree 目录。NTFS 使用合成样本和 [Windows 生成的镜像](verification-windows.md)。[命令行回归](../tools/cli_regression.py) 核验两卷导出的文件内容、带空槽的 MBR、GPT 主备表位置及 CRC、有效长度、覆盖保护、错误退出码和文本字节。[CI](../.github/workflows/ci.yml) 还比对跨后端输出及真实 `$AttrDef` 的固定摘要。 在 Windows 样本中，`/$Extend/$RmMetadata/$Repair` 的默认流是 0 B，命名流 `$Config` 是 8 B。两者均可读取。
 - **浏览器。** [Chrome 回归](../tools/browser_smoke.py) 对仓库演示文件和重新构建的演示文件分别验证默认 wasm-gc 和强制 JS 回退，检查自检页、`#ntfs` 冷启动、文件选择、子目录点击、混合卷切换、卷号和预览长度的边界值。功能断言失败会中止 CI，跨平台构建产生的字节差异仅提示。更多命令见 [README](../README.md)。
 
-**本地反向验证。** 在临时源码副本中分别引入五种旧行为，逐次运行 JS 测试。忽略 NTFS 有效数据长度、用逻辑大小代替分配大小、跳过 ext4 命名流的路径检查、取消卷号溢出检查、隐藏稀疏标志，均触发了相应断言。恢复修订后 101 项测试全部通过。
+**0.4.1 发布前的反向验证。** 在临时源码副本中分别引入五种旧行为，逐次运行 JS 测试。忽略 NTFS 有效数据长度、用逻辑大小代替分配大小、跳过 ext4 命名流的路径检查、取消卷号溢出检查、隐藏稀疏标志，均触发了相应断言。恢复修订后 101 项测试全部通过。
 
 ## 六、支持边界与原创性
 
-本期可识别 NTFS 与 ext4，未接入 FAT。只读解析不写回镜像，不恢复删除文件，不重放日志，也不解密 NTFS EFS 或 ext4 加密内容。ext4 遇到 `RECOVER` 会提示日志待恢复，读到的状态可能与重放后不同。`META_BG`、`INLINE_DATA`、`DIRDATA`、`CASEFOLD` 等不支持的布局或语义会给出诊断。htree 目录按目录记录线性扫描，未实现哈希查找。
+本期可识别 NTFS 与 ext4，未接入 FAT。GPT 解析使用主表，不提供备份表恢复。只读解析不写回镜像，不恢复删除文件，不重放日志，也不解密 NTFS EFS 或 ext4 加密内容。ext4 遇到 `RECOVER` 会提示日志待恢复，读到的状态可能与重放后不同。`META_BG`、`INLINE_DATA`、`DIRDATA`、`CASEFOLD` 等不支持的布局或语义会给出诊断。htree 目录按目录记录线性扫描，未实现哈希查找。
 
-本项目依据 Microsoft 文件系统与压缩格式公开规范、Linux 内核 ext4 文档等编写，模块设计参考 Rust `ntfs` 和 `ext4-view` 的分层思路。解析核心为原创 MoonBit 实现，CLI 的宿主输出和浏览器的 JS 桥接位于核心之外。项目按 [Apache-2.0](../LICENSE) 许可发布。
+本项目依据 Microsoft 文件系统与压缩格式公开规范、Linux 内核 ext4 文档等编写。模块设计参考 Rust 的 [ntfs](https://github.com/ColinFinck/ntfs/blob/master/Cargo.toml) 和 [ext4-view](https://github.com/nicholasbishop/ext4-view-rs/blob/main/Cargo.toml) 的分层思路。解析核心为原创 MoonBit 实现，CLI 的宿主输出和浏览器的 JS 桥接位于核心之外。项目按 [Apache-2.0](../LICENSE) 许可发布，依赖与参考资料见 [README](../README.md#参考与许可)。

@@ -4,27 +4,35 @@
 
 MoonFS 直接读取磁盘镜像，无需挂载或管理员权限。可以在命令行查分区、列目录、核对文件大小和权限、提取文件，也可以在浏览器中预览内容。解析核心由 MoonBit 编写，不依赖外部文件系统库。
 
-[在线演示](https://wwt1733.github.io/moonfs/) · [申报书](docs/proposal.md) · [Windows 验证记录](docs/verification-windows.md) · [CI 配置](.github/workflows/ci.yml)
+[打开 NTFS 演示](https://wwt1733.github.io/moonfs/demo/#ntfs) · [申报书](docs/proposal.md) · [Windows 验证记录](docs/verification-windows.md) · [CI 运行记录](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml) · [Apache-2.0](LICENSE)
 
-**0.4.1 版本说明**　CLI、浏览器和示例使用统一的可读卷编号。此版本修复了 NTFS 有效数据长度、ext4 稀疏与加密标志、文本输出和二进制导出、浏览器 JS 回退，并提供 `scan` 诊断与 `read_prefix` 限长预览。
+**版本范围**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) 对应 [12 月 19 日的发布提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)，提供统一卷接口、`scan` 诊断和 `read_prefix` 限长预览。12 月 30 日的仓库修订增加了导出覆盖保护，修正了空的 NTFS 非常驻流、超大偏移和遍历示例报错时的退出码。下文按仓库源码说明，线上演示也使用修订后的解析器。这些修订尚未发布到 Mooncakes。
 
-在使用 MoonBit 的项目根目录运行以下命令，可从 [Mooncakes](https://mooncakes.io/docs/wwt1733/moonfs) 安装指定版本。
+## 安装与快速上手
+
+使用 [MoonBit 官方工具链](https://www.moonbitlang.com/download)，要求 **`moonc` 1.0.0-rc3 或更高版本**。运行 `moon version --all`，查看 `moonc` 所在行。构建工具 `moon` 有独立的版本号。下面的 JS 命令还需要 Node.js，已在 Node.js 18 和 24 上验证。
+
+**安装库。** 在已有 MoonBit 项目根目录运行以下命令。代码中按需导入 `wwt1733/moonfs/src/block` 和 `wwt1733/moonfs/src/vfs`。
 
 ```sh
 moon add wwt1733/moonfs@0.4.1
 ```
 
-## 快速上手
-
-安装 MoonBit 和 Node.js 后，在 MoonFS 源码仓库根目录运行以下命令。仓库自带镜像，不需要先制作测试盘。JS 版 CLI 与遍历示例使用 CommonJS 输出，已在 Node.js 18 和 24 上验证。
+**从源码运行。** 仓库自带测试镜像和示例。首次使用时克隆仓库，已有源码可以从 `moon version --all` 开始。JS 版 CLI 和示例使用 CommonJS，无需安装 C 编译器。
 
 ```sh
+git clone https://github.com/wwt1733/moonfs.git
+cd moonfs
+moon version --all
 moon update
 moon check --deny-warn
+moon build cmd/main examples/walk --target js --release --deny-warn
 moon run cmd/main --target js -- info testdata/mixed-gpt.img
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin --volume 1
 moon run cmd/main --target js -- cat testdata/ext4.img /hello.txt
+moon run examples/walk --target js -- testdata/synth-ntfs.img
+moon test --target js --deny-warn
 ```
 
 混合镜像有两个同名文件。上面两次 `stat` 应得到以下结果。
@@ -59,7 +67,9 @@ ext4 的 `/big.bin` 在第 30 到 40 个逻辑块之间有洞（从 0 编号，�
 
 ### 文本、二进制和命名流
 
-`cat` 验证整个文件，只直接输出不含 NUL 的合法 UTF-8，保留原有换行。空文件输出 0 字节。拒绝二进制时会输出错误说明并以非零状态退出。需要保存原始字节时使用 `--out` 或 `export`。目录不能作为普通文件导出，目标文件写入失败也会返回非零。请为输出选择与输入镜像不同的文件。
+`cat` 验证整个文件，只直接输出不含 NUL 的合法 UTF-8，保留原有换行。空文件输出 0 字节。拒绝二进制时会输出错误说明并以非零状态退出。需要保存原始字节时使用 `--out` 或 `export`。目录不能作为普通文件导出，目标文件写入失败也会返回非零。
+
+**导出请使用新文件名。** 仓库版在写入前检查目标是否存在，发现已有文件就报错退出，包括输入镜像自身。重复运行下面的命令时，请更换目标文件名。12 月 19 日的 0.4.1 源码没有这项保护，切勿把输入镜像用作输出。
 
 ```sh
 moon run cmd/main --target js -- streams testdata/synth-ntfs.img /hello.txt
@@ -109,9 +119,11 @@ fn main raise {
 }
 ```
 
+在独立项目里复现时，先安装上文的库，再执行 `moon add moonbitlang/x@0.5.7` 以使用 `@fs`。将仓库的 [mixed-gpt.img](testdata/mixed-gpt.img) 放在该项目的 `testdata/` 下，沿用同一份 `readme/` 示例和运行命令。
+
 `@vfs.open(img)` 打开第一个可读卷，`@vfs.detect(img)` 只返回卷数组。需要检查原分区或部分失败时用 `@vfs.scan(img)`。完整内容可调用 `vol.read(path)`，命名流可调用 `vol.read_stream(path, name)`。`VfsError` 区分 `NotFound`、`Unsupported` 和 `Corrupt`。
 
-[可运行示例](examples/walk/main.mbt) 依次遍历每个可读卷，打印路径、文件大小、标志、命名流和能取得的链接目标。深度上限为 32，链接不跟随。
+[可运行示例](examples/walk/main.mbt) 依次遍历每个可读卷，打印路径、文件大小、标志、命名流和能取得的链接目标。深度上限为 32，链接不跟随。示例只接受一个镜像路径。参数错误、镜像读取失败、无可读卷或卷遍历失败时，进程以非零状态退出。
 
 ```sh
 moon run examples/walk --target js -- testdata/synth-ntfs.img
@@ -172,7 +184,7 @@ bash tools/build_demo.sh
 python -m http.server 8765 --bind 127.0.0.1 --directory docs/demo
 ```
 
-[构建脚本](tools/build_demo.sh) 生成 `docs/demo/api.wasm`、`api.js` 和 `samples.js`。内置的 NTFS 样本约 22 KiB，ext4 样本为 16 MiB，后者用 gzip 压缩后嵌入。只需查看现有演示文件时可以省略构建步骤。
+[构建脚本](tools/build_demo.sh) 生成 `docs/demo/api.wasm`、`api.js` 和 `samples.js`。[资源脚本](tools/demo_assets.py) 根据模块版本和资源内容更新主页与自检页的缓存标识。内置的 NTFS 样本约 22 KiB，ext4 样本为 16 MiB，后者用 gzip 压缩后嵌入。只需查看现有演示文件时可以省略构建步骤。
 
 [加载器](docs/demo/moonfs.js) 先初始化 [wasm-gc 入口](web/wasm)，失败时加载 [JS 入口](web/api/api.mbt)。前者用 base64 字符串传递字节，后者接收 `Uint8Array`。页面等待 `moonfsReady` 后再打开示例，页脚显示实际后端。两个入口都调用 `web/core` 并返回 JSON 字符串。
 
@@ -189,7 +201,8 @@ python -m http.server 8765 --bind 127.0.0.1 --directory docs/demo
 ### 编译和回归
 
 ```sh
-moon check --deny-warn
+moon check --target all --deny-warn
+moon build cmd/main examples/walk --target js --release --deny-warn
 moon test --target native --deny-warn
 moon test --target wasm --deny-warn
 moon test --target wasm-gc --deny-warn
@@ -197,11 +210,15 @@ moon test --target js --deny-warn
 moon fmt --check
 ```
 
-`moon.mod` 的默认目标为 `wasm`。原生构建需要本机 C 工具链，Windows 可使用具备工具链的 WSL 环境。当前源码共 101 项 MoonBit 测试，含 [9 项 VFS 基础测试](tests/e2e/vfs_test.mbt) 和 [4 项卷与错误回归](tests/e2e/volume_regression_test.mbt)。与 0.4.0 相比，0.4.1 新增的 14 项包括上述 4 项卷与错误回归，以及 [CLI 参数与权限](cmd/main/args_wbtest.mbt)、[NTFS 有效长度](src/ntfs/initialized_test.mbt) 和 [ext4 占用](src/ext4/usage_test.mbt)。
+`moon.mod` 的默认目标为 `wasm`。原生构建需要 C 工具链。Windows 上的 rc3 原生运行时要求 MSVC，只有 MinGW 时可在装有 GCC 和 Linux 版 MoonBit 的 WSL 里运行 native 命令，或先按快速上手验证 JS 目标。
 
-以下独立检查需要 Python 3、Node.js、Bash 和 Chrome 或 Chromium。`CHROME_BIN` 可指定浏览器可执行文件。首次运行前先完成 `moon check` 以准备依赖。
+仓库有 **108 项 MoonBit 测试**，包括 [9 项 VFS 基础测试](tests/e2e/vfs_test.mbt) 和 [5 项卷与错误回归](tests/e2e/volume_regression_test.mbt)。0.4.1 发布时有 101 项。后续新增的 7 项覆盖字节范围、扇区换算、GPT 表项、跨卷起始偏移、空的非常驻流、簇列表边界和 [Windows 实盘格式样本](tests/e2e/windows_test.mbt) 中的 `$Repair` 文件。
+
+以下独立检查另用 Python 3.10 或更新版本、Node.js、Bash 和 Chrome 或 Chromium。`CHROME_BIN` 可指定浏览器可执行文件。先完成上面的检查和 JS 发布构建。
 
 ```sh
+python tools/check_moonc.py
+python tools/readme_smoke.py
 python tools/cli_regression.py --target js
 python tools/cli_regression.py --target native
 python tools/browser_smoke.py
@@ -210,9 +227,10 @@ node tools/demo_smoke.js
 python tools/browser_smoke.py
 ```
 
-- [CLI 回归](tools/cli_regression.py) 在临时文件上检查错误退出、文本与二进制、命名流、有效数据长度、分区空槽、逐卷导出，以及重建后的 GPT 主备头和表项 CRC。也可以传入 `--target wasm` 或 `--target wasm-gc`。
+- [快速上手检查](tools/readme_smoke.py) 运行 JS 发布构建产物，核对双卷元数据、文本字节和遍历输出。它将本页的 MoonBit 示例复制到临时包中，编译运行并验证 `ntfs 64/1000`。
+- [CLI 回归](tools/cli_regression.py) 在临时文件上检查错误退出、拒绝覆盖、文本与二进制、命名流、有效数据长度、分区空槽、逐卷导出，以及重建后的 GPT 主备头和表项 CRC。也可以传入 `--target wasm` 或 `--target wasm-gc`。
 - [Node 检查](tools/demo_smoke.js) 调用重建的 JS 接口，覆盖路径与根目录错误、单项损坏时的列表行为、卷号、符号链接、预览上限和超过 4 GiB 的逻辑稀疏文件。[Chrome 检查](tools/browser_smoke.py) 用本机 HTTP 服务分别验证默认 wasm-gc 和强制 JS 回退，包括冷启动、文件选择、目录点击、混合卷切换、卷号溢出和预览长度。
-- [CI](.github/workflows/ci.yml) 显式测试四个编译目标，检查非零测试数和零失败。它还比对 JS 与 wasm-gc 的选定命令和示例输出，检查导出字节及 `$AttrDef` 的固定 SHA-256。演示文件在重建前后都经过 Chrome 检查。功能失败会中止任务，跨平台构建的文件差异只产生警告。
+- [CI](.github/workflows/ci.yml) 在 Linux、macOS、Windows 检查 `moonc` 最低版本，构建并测试 JS 发布版，复现本页示例。Linux 还检查、构建和测试四个编译目标，核对测试数非零且零失败，并测试 native 发布版。集成检查会比对 JS 与 wasm-gc 的选定命令及示例输出，核验导出字节与 `$AttrDef` 的固定 SHA-256。演示文件在重建前后都经过 Chrome 检查。功能失败会中止任务，跨平台构建的文件差异只产生警告。
 
 ### 镜像与预期结果
 
@@ -239,4 +257,6 @@ python tools/browser_smoke.py
 
 ## 参考与许可
 
-结构解析参考 [linux-ntfs 文档](https://flatcap.github.io/linux-ntfs/ntfs/)、Microsoft `[MS-FSCC]`、`[MS-DOS]`、`[MS-XCA]` 与 [Linux 内核 ext4 文档](https://docs.kernel.org/filesystems/ext4/)。模块划分借鉴 Rust `ntfs` 和 `ext4-view` 的设计思路。项目为原创 MoonBit 实现，按 [Apache License 2.0](LICENSE) 发布。
+MoonFS 按 [Apache License 2.0](LICENSE) 发布。解析核心用 MoonBit 编写，结构解析参考 [linux-ntfs 文档](https://flatcap.github.io/linux-ntfs/ntfs/)、[Microsoft NTFS 属性记录头](https://learn.microsoft.com/en-us/windows/win32/devnotes/attribute-record-header)、Microsoft `[MS-FSCC]`、`[MS-DOS]`、`[MS-XCA]` 与 [Linux 内核 ext4 文档](https://docs.kernel.org/filesystems/ext4/)。
+
+模块划分参考 Rust 的 [ntfs](https://github.com/ColinFinck/ntfs/blob/master/Cargo.toml) 和 [ext4-view](https://github.com/nicholasbishop/ext4-view-rs/blob/main/Cargo.toml)，两个上游均提供 MIT 或 Apache-2.0 许可。项目未引入其 Rust 源码。命令行、示例与端到端测试通过 [moonbitlang/x](https://mooncakes.io/docs/moonbitlang/x) 0.5.7 读取宿主文件，该模块采用 Apache-2.0 许可。测试镜像的生成方法见上表。
