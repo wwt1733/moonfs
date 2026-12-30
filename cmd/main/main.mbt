@@ -26,6 +26,9 @@ fn usage() -> Unit {
     "  --out <file>  (cat) write the bytes unchanged instead of printing them",
   )
   println("  export and cat --out require a new output file")
+  println(
+    "  --json        info/partitions/ls/stat/streams emit one JSON object",
+  )
 }
 
 ///|
@@ -87,7 +90,7 @@ fn read_image(path : String) -> @block.Image {
 
 ///|
 fn[T] exit_error(message : String) -> T {
-  println("error: " + message)
+  @diagnostics.write_line("error: " + message)
   @env.exit(1)
 }
 
@@ -98,79 +101,6 @@ fn pad_right(text : String, width : Int32) -> String {
     out = out + " "
   }
   out
-}
-
-///|
-/// 低 12 位按八进制打印，固定四位：`0644` / `4755`。
-fn octal4(value : Int32) -> String {
-  let v = value & 0xFFF
-  let mut out = ""
-  for shift in [9, 6, 3, 0] {
-    out = out + ((v >> shift) & 7).to_string()
-  }
-  out
-}
-
-///|
-/// `ls -l` 那种十字符号串。`setuid` / `setgid` / `sticky` 覆盖了执行位，
-/// 单独标出来——`4755` 打印成 `-rwsr-xr-x` 才和 `chmod` 对得上。
-fn mode_text(mode : Int32) -> String {
-  let kind = match mode & 0xF000 {
-    0x4000 => "d"
-    0xA000 => "l"
-    0x8000 => "-"
-    0x1000 => "p"
-    0x2000 => "c"
-    0x6000 => "b"
-    0xC000 => "s"
-    _ => "?"
-  }
-  let mut out = kind
-  out = out + bit_text(mode, 0x100, "r")
-  out = out + bit_text(mode, 0x80, "w")
-  out = out + special_text(mode, 0x40, 0x800, "s", "S", "x")
-  out = out + bit_text(mode, 0x20, "r")
-  out = out + bit_text(mode, 0x10, "w")
-  out = out + special_text(mode, 0x8, 0x400, "s", "S", "x")
-  out = out + bit_text(mode, 0x4, "r")
-  out = out + bit_text(mode, 0x2, "w")
-  out = out + special_text(mode, 0x1, 0x200, "t", "T", "x")
-  out
-}
-
-///|
-fn bit_text(mode : Int32, bit : Int32, ch : String) -> String {
-  if (mode & bit) != 0 {
-    ch
-  } else {
-    "-"
-  }
-}
-
-///|
-/// 执行位被 `setuid` / `setgid` / `sticky` 占用时的写法：有执行位是小写
-/// 字母，没有执行位是大写字母。
-fn special_text(
-  mode : Int32,
-  exec_bit : Int32,
-  special_bit : Int32,
-  lower : String,
-  upper : String,
-  exec_letter : String,
-) -> String {
-  let has_special = (mode & special_bit) != 0
-  let has_exec = (mode & exec_bit) != 0
-  if has_special {
-    if has_exec {
-      lower
-    } else {
-      upper
-    }
-  } else if has_exec {
-    exec_letter
-  } else {
-    "-"
-  }
 }
 
 ///|
@@ -187,10 +117,6 @@ fn cmd_info(path : String, img : @block.Image, scan : @vfs.Scan) -> Unit {
   println("partitions: " + scan.partitions.length().to_string())
   if scan.volumes.is_empty() {
     println("volumes:    0 (no NTFS or ext4 volume found)")
-    // 分区表本身仍能提供镜像信息。没有表的裸卷则报告具体的打开错误。
-    if scan.partitions.is_empty() && scan.issues.get(0) is Some(err) {
-      exit_error(@vfs.describe_error(err))
-    }
   }
   for i, vol in scan.volumes {
     let mut line = "  #" + i.to_string() + " " + vol.describe()
@@ -208,70 +134,31 @@ fn cmd_info(path : String, img : @block.Image, scan : @vfs.Scan) -> Unit {
     println(line)
   }
   for issue in scan.issues {
-    println("warning: " + @vfs.describe_error(issue))
+    @diagnostics.write_line("warning: " + @vfs.describe_error(issue))
   }
-}
-
-///|
-fn entry_type(entry : @vfs.Entry) -> String {
-  if entry.directory {
-    "directory"
-  } else if entry.symlink {
-    "symlink"
-  } else {
-    "file"
-  }
-}
-
-///|
-/// `stat` 的 flags 行。不用 `Entry::marks`：那里带前导空格，是给 `ls`
-/// 拼接用的，这里要的是能单独读的一行。
-fn flags_text(entry : @vfs.Entry) -> String {
-  let parts : Array[String] = []
-  if entry.directory {
-    parts.push("dir")
-  }
-  if entry.compressed {
-    parts.push("compressed")
-  }
-  if entry.sparse {
-    parts.push("sparse")
-  }
-  if entry.encrypted {
-    parts.push("encrypted")
-  }
-  if entry.reparse != "" {
-    parts.push("reparse:" + entry.reparse)
-  } else if entry.symlink {
-    parts.push("link")
-  }
-  if parts.is_empty() {
-    return "none"
-  }
-  let mut out = ""
-  for part in parts {
-    if out != "" {
-      out = out + " "
-    }
-    out = out + part
-  }
-  out
 }
 
 ///|
 fn cmd_stat(path : String, entry : @vfs.Entry) -> Unit {
   println("path:       " + path)
   println("name:       " + entry.name)
-  println("type:       " + entry_type(entry))
+  println("type:       " + @presentation.entry_type(entry))
   if entry.mode != 0 {
     println(
-      "mode:       " + octal4(entry.mode) + " (" + mode_text(entry.mode) + ")",
+      "mode:       " +
+      @presentation.octal4(entry.mode) +
+      " (" +
+      @presentation.mode_text(entry.mode) +
+      ")",
     )
   }
   println("size:       " + entry.size.to_string() + " B")
   println("allocated:  " + entry.allocated.to_string() + " B")
   println("reference:  " + entry.reference)
-  println("flags:      " + flags_text(entry))
+  let flags = @presentation.flags(entry)
+  println(
+    "flags:      " + (if flags.is_empty() { "none" } else { flags.join(" ") }),
+  )
   if entry.link_target != "" {
     println("target:     " + entry.link_target)
   }
@@ -333,30 +220,48 @@ fn emit_file(path : String, data : Bytes, output : String?) -> Unit {
 fn run(cmd : Command) -> Unit raise @vfs.VfsError {
   let img = read_image(cmd.image)
   let scan = @vfs.scan(img)
-  if cmd.action == "info" {
-    return cmd_info(cmd.image, img, scan)
-  }
-  if cmd.action == "partitions" {
-    if scan.partitions.is_empty() {
-      if scan.issues.get(0) is Some(err) {
-        raise err
-      }
-      println("no partitions found")
+  // 在写 stdout 之前完成错误检查，损坏的裸卷不能留下半份报告。
+  if cmd.action == "info" || cmd.action == "partitions" {
+    if scan.partitions.is_empty() && scan.issues.get(0) is Some(err) {
+      raise err
     }
-    for part in scan.partitions {
-      println(describe_partition(part))
+    if cmd.action == "info" {
+      if cmd.json {
+        println(info_json(cmd.image, img, scan).stringify())
+      } else {
+        cmd_info(cmd.image, img, scan)
+      }
+    } else if cmd.json {
+      let result : Json = { "partitions": partitions_json(scan) }
+      println(result.stringify())
+    } else if scan.partitions.is_empty() {
+      println("no partitions found")
+    } else {
+      for part in scan.partitions {
+        println(describe_partition(part))
+      }
     }
     return
   }
   let vol = scan.volume(cmd.volume)
+  if cmd.json {
+    println(volume_json(cmd, vol).stringify())
+    return
+  }
   match cmd.action {
     "ls" =>
-      for entry in vol.list(cmd.path) {
-        println(
-          pad_right(entry.name, 28) +
-          pad_right(entry.size.to_string() + " B", 14) +
-          entry.marks(),
-        )
+      for item in vol.list_with_status(cmd.path) {
+        let entry = item.entry
+        let details = match item.issue {
+          Some(err) => {
+            @diagnostics.write_line(
+              "warning: " + entry.name + ": " + @vfs.describe_error(err),
+            )
+            "?"
+          }
+          None => pad_right(entry.size.to_string() + " B", 14) + entry.marks()
+        }
+        println(pad_right(entry.name, 28) + details)
       }
     "stat" => cmd_stat(cmd.path, vol.stat(cmd.path))
     "streams" => cmd_streams(vol.streams(cmd.path))
@@ -373,10 +278,7 @@ fn main {
     return
   }
   match parse_command(args) {
-    Err(message) => {
-      usage()
-      exit_error(message)
-    }
+    Err(message) => exit_error(message + " (see --help)")
     Ok(cmd) => run(cmd) catch { err => exit_error(@vfs.describe_error(err)) }
   }
 }

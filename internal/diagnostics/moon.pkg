@@ -1,0 +1,4 @@
+#cfg(target="wasm-gc")
+import {
+  "moonbitlang/core/encoding/utf8",
+}

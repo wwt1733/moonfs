@@ -39,32 +39,58 @@ fn marks_of(entry : @vfs.Entry) -> String {
 }
 
 ///|
-fn walk(
-  vol : @vfs.Volume,
-  prefix : String,
-  depth : Int32,
-) -> Unit raise @vfs.VfsError {
+/// 返回是否完整遍历。坏记录不应让后续兄弟项消失，也不能当作零字节文件。
+fn walk(vol : @vfs.Volume, prefix : String, depth : Int32) -> Bool {
   if depth > MAX_DEPTH {
-    println(prefix + "  ... (depth limit)")
-    return
+    @diagnostics.write_line("walk incomplete: " + prefix + " (depth limit)")
+    return false
   }
-  let entries = vol.list(prefix)
-  for entry in entries {
+  let entries = vol.list_with_status(prefix) catch {
+    err => {
+      @diagnostics.write_line(
+        "walk incomplete: " + prefix + "/: " + @vfs.describe_error(err),
+      )
+      return false
+    }
+  }
+  let mut complete = true
+  for item in entries {
+    let entry = item.entry
     let path = prefix + "/" + entry.name
+    if item.issue is Some(err) {
+      println(path + "  ?")
+      @diagnostics.write_line(
+        "walk incomplete: " + path + ": " + @vfs.describe_error(err),
+      )
+      complete = false
+      continue
+    }
     if entry.directory && !entry.symlink && entry.reparse == "" {
       println(path + "/")
-      walk(vol, path, depth + 1)
+      if !walk(vol, path, depth + 1) {
+        complete = false
+      }
     } else {
       println(path + "  " + entry.size.to_string() + " B" + marks_of(entry))
       if !vol.supports_streams() {
         continue
       }
       // 命名流与默认流分开列出。
-      for stream in vol.streams(path) {
+      let streams = vol.streams(path) catch {
+        err => {
+          @diagnostics.write_line(
+            "walk incomplete: " + path + ": " + @vfs.describe_error(err),
+          )
+          complete = false
+          continue
+        }
+      }
+      for stream in streams {
         println("    :" + stream.name + "  " + stream.size.to_string() + " B")
       }
     }
   }
+  complete
 }
 
 ///|
@@ -82,27 +108,27 @@ fn user_args() -> ArrayView[String] {
 ///|
 fn main {
   guard user_args() is [path] else {
-    println("usage: moon run examples/walk -- <image>")
+    @diagnostics.write_line("usage: moon run examples/walk -- <image>")
     @env.exit(1)
   }
   let bytes = @fs.read_file_to_bytes(path) catch {
     _ => {
-      println("cannot read " + path)
+      @diagnostics.write_line("cannot read " + path)
       @env.exit(1)
     }
   }
   let img = @block.Image::from_bytes(bytes) catch {
     err => {
-      println("bad image: " + @block.reason_of(err))
+      @diagnostics.write_line("bad image: " + @block.reason_of(err))
       @env.exit(1)
     }
   }
   let scan = @vfs.scan(img)
   for issue in scan.issues {
-    println("warning: " + @vfs.describe_error(issue))
+    @diagnostics.write_line("warning: " + @vfs.describe_error(issue))
   }
   if scan.volumes.is_empty() {
-    println("no readable volume in " + path)
+    @diagnostics.write_line("no readable volume in " + path)
     @env.exit(1)
   }
   let mut failed = false
@@ -119,11 +145,8 @@ fn main {
     if vol.notes() != "" {
       println(vol.notes())
     }
-    walk(vol, "", 0) catch {
-      err => {
-        println("walk stopped: " + @vfs.describe_error(err))
-        failed = true
-      }
+    if !walk(vol, "", 0) {
+      failed = true
     }
   }
   if failed {

@@ -53,9 +53,32 @@ test "CLI options can be interleaved and -- protects literal paths" {
 }
 
 ///|
-test "stat mode formatting includes special permissions" {
-  assert_eq(octal4(0x81A0), "0640")
-  assert_eq(mode_text(0x81A0), "-rw-r-----")
-  assert_eq(mode_text(0x89ED), "-rwsr-xr-x")
-  assert_eq(mode_text(0x47FF), "drwxrwsrwt")
+test "JSON is opt-in only for metadata commands and respects literal paths" {
+  for action in ["info", "partitions", "ls", "streams"] {
+    guard parse_command(["--json", action, "disk"]) is Ok(cmd) else {
+      fail(action)
+    }
+    assert_true(cmd.json)
+  }
+  guard parse_command([
+      "stat", "disk", "--json", "--volume", "1", "--", "--json",
+    ])
+    is Ok(stat) else {
+    fail("stat --json")
+  }
+  assert_true(stat.json)
+  assert_eq(stat.path, "--json")
+  assert_eq(stat.volume, 1)
+  guard parse_command(["ls", "disk", "--", "--json"]) is Ok(ls) else {
+    fail("literal")
+  }
+  assert_false(ls.json)
+  for
+    args in [
+      ["ls", "disk", "--json", "--json"],
+      ["cat", "disk", "/foo", "--json"],
+      ["export", "disk", "/foo", "dest", "--json"],
+    ] {
+    assert_true(parse_command(args) is Err(_))
+  }
 }

@@ -1,0 +1,4 @@
+import {
+  "wwt1733/moonfs/src/vfs",
+  "moonbitlang/core/json",
+}

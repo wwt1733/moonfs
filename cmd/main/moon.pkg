@@ -1,4 +1,7 @@
 import {
+  "wwt1733/moonfs/internal/diagnostics",
+  "wwt1733/moonfs/internal/presentation",
+  "moonbitlang/core/json",
   "wwt1733/moonfs/src/block",
   "wwt1733/moonfs/src/partition",
   "wwt1733/moonfs/src/vfs",
@@ -12,5 +15,8 @@ pkgtype(kind: "executable")
 // Node 18 会将独立的 .js 文件视作 CommonJS。
 
 options(
-  link: { "js": { "format": "cjs" } },
+  link: {
+    "js": { "format": "cjs" },
+    "wasm-gc": { "export-memory-name": "memory" },
+  },
 )

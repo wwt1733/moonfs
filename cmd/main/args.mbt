@@ -1,6 +1,7 @@
 ///|
 priv struct Command {
   action : String
+  json : Bool
   image : String
   path : String
   volume : Int32
@@ -44,6 +45,7 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
   let rest : Array[String] = []
   let mut volume : Int32? = None
   let mut output : String? = None
+  let mut json = false
   let mut i = 0
   while i < args.length() {
     let arg = args[i]
@@ -54,7 +56,12 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
       }
       break
     }
-    if arg == "--volume" || arg == "--out" {
+    if arg == "--json" {
+      if json {
+        return Err("duplicate --json")
+      }
+      json = true
+    } else if arg == "--volume" || arg == "--out" {
       guard args.get(i) is Some(value) else {
         return Err(arg + " expects a value")
       }
@@ -104,8 +111,12 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
   if output is Some(_) && action != "cat" {
     return Err("--out is only valid for cat")
   }
+  if json && (action == "cat" || action == "export") {
+    return Err("--json is not supported for " + action)
+  }
   Ok({
     action,
+    json,
     image: rest[1],
     path: rest.get(2).unwrap_or("/"),
     volume: volume.unwrap_or(0),

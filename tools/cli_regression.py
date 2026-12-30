@@ -1,5 +1,6 @@
 """Exercise the actual CLI exit status and bytes against temporary fixture variants."""
 import argparse
+import json
 from pathlib import Path
 import struct
 import subprocess
@@ -48,7 +49,7 @@ def data_attr(image, record):
 
 
 def check_cli(target, tmp):
-    def run(*args, error=None, package="cmd/main"):
+    def run(*args, error=None, warning=None, package="cmd/main"):
         proc = subprocess.run(
             ["moon", "run", package, "--target", target, "--frozen", "--", *args],
             cwd=ROOT, capture_output=True, timeout=120,
@@ -57,8 +58,61 @@ def check_cli(target, tmp):
             assert proc.returncode == 0, (args, proc.stdout[:500], proc.stderr[:500])
         else:
             assert proc.returncode != 0, f"unexpected success: {args}"
-            assert error in proc.stdout + proc.stderr, (args, proc.stdout[-500:], proc.stderr[-500:])
+            if package == "cmd/main":
+                assert not proc.stdout, (args, "partial output on failure", proc.stdout[:500])
+            assert error in proc.stderr, (args, proc.stderr[-500:])
+        if warning:
+            assert warning in proc.stderr, (args, proc.stderr[-500:])
+            assert warning not in proc.stdout
         return proc.stdout
+
+    def report(*args):
+        raw = run(*args, "--json")
+        assert len(raw.splitlines()) == 1, (args, raw[:500])
+        return json.loads(raw)
+
+    # Keep output machine-readable, with one shape per metadata command.
+    assert b"--json" in run("--help")
+    info = report("info", MIXED)
+    assert info["size"] == MIXED.stat().st_size == info["sector_size"] * info["sector_count"]
+    assert info["warnings"] == []
+    assert [(v["index"], v["fs"], v["partition"], v["start_lba"]) for v in info["volumes"]] == [
+        (0, "ntfs", 0, 40), (1, "ext4", 1, 85)
+    ]
+    assert report("partitions", MIXED)["partitions"] == info["partitions"]
+    assert report("partitions", NTFS)["partitions"] == []
+    assert report("info", NTFS)["volumes"][0]["partition"] is None
+    for i, expected in enumerate([
+        (1000, 1024, "record 7", None, None, []),
+        (300000, 258048, "inode 13", "0644", "-rw-r--r--", ["sparse"]),
+    ]):
+        options = ["--volume", str(i)]
+        listing = report("ls", MIXED, *options)
+        stat = report("stat", MIXED, "/big.bin", *options)
+        assert listing["volume"] == stat["volume"] == i
+        assert listing["path"] == "/" and stat["path"] == "/big.bin"
+        entry = stat["entry"]
+        assert entry == next(e for e in listing["entries"] if e["name"] == "big.bin")
+        assert entry["type"] == "file" and entry["issue"] is None
+        assert tuple(entry[k] for k in ("size", "allocated", "reference", "mode", "permissions", "flags")) == expected
+    assert report("stat", EXT4, "/link.txt")["entry"]["link_target"] == "target-of-link"
+    assert report("stat", EXT4, "/")["entry"]["type"] == "directory"
+    assert report("streams", NTFS, "/hello.txt")["streams"] == [
+        dict(name="meta", size=9, allocated=9, compressed=False, sparse=False, encrypted=False)
+    ]
+    assert report("streams", EXT4, "/hello.txt")["streams"] == []
+    run("--json", "ls", NTFS, "--json", error=b"duplicate --json")
+    run("cat", NTFS, "/hello.txt", "--json", error=b"--json is not supported")
+    rejected = tmp / "invalid-json-output"
+    run("export", NTFS, "/hello.txt", rejected, "--json", error=b"--json is not supported")
+    assert not rejected.exists()
+    run("stat", NTFS, "/missing", "--json", error=b"no such file")
+    run("stat", NTFS, "/不存在", "--json", error="/不存在".encode())
+    if target == "wasm-gc":
+        # Exceed one WASI scratch page and include a non-BMP character.
+        name = "/" + "中" * 22000 + "📁"
+        run("stat", NTFS, name, "--json", error=name.encode())
+    run("--json", "info", tmp / "not-there.img", error=b"cannot read")
 
     run(package="examples/walk", error=b"usage:")
     run("extra", NTFS, package="examples/walk", error=b"usage:")
@@ -107,11 +161,32 @@ def check_cli(target, tmp):
     assert dest.read_bytes() == b"ads:meta\n"
 
     sample = tmp / "sample.img"
+    # A bad record or inode must not look like a verified empty file.
+    for path in (NTFS, EXT4):
+        damaged = bytearray(path.read_bytes())
+        if path == NTFS:
+            damaged[512 + 7 * 1024] = 0
+        else:
+            offset = damaged.index(b"big.bin") - 8
+            assert struct.unpack_from("<I", damaged, offset) == (13,)
+            struct.pack_into("<I", damaged, offset, 4097)
+        sample.write_bytes(damaged)
+        entries = {e["name"]: e for e in report("ls", sample)["entries"]}
+        assert entries["big.bin"]["issue"]
+        assert all(entries["big.bin"][k] is None for k in ("size", "allocated", "type", "flags", "mode"))
+        assert entries["hello.txt"]["size"] == 14 and entries["hello.txt"]["issue"] is None
+        plain = run("ls", sample, warning=b"warning: big.bin")
+        assert b"?" in next(line for line in plain.splitlines() if line.startswith(b"big.bin"))
+        run("stat", sample, "/big.bin", "--json", error=b"error:")
+        walk = run(sample, package="examples/walk", error=b"walk incomplete: /big.bin:")
+        assert b"/big.bin  ?" in walk and b"/hello.txt  14 B" in walk
+        assert b"walk incomplete:" not in walk
     # Keep the root directory readable, but break the stream of one child.
     broken = bytearray(original)
     struct.pack_into("<q", broken, data_attr(broken, 7) + 0x18, -1)
     sample.write_bytes(broken)
-    run(sample, package="examples/walk", error=b"walk stopped:")
+    walk = run(sample, package="examples/walk", error=b"walk incomplete: /big.bin:")
+    assert b"/big.bin  ?" in walk and b"/hello.txt  14 B" in walk
 
     attr = data_attr(original, 6)
     value = attr + struct.unpack_from("<H", original, attr + 20)[0]
@@ -172,6 +247,7 @@ def check_cli(target, tmp):
     image[1024 + 0x60] |= 0x10
     sample.write_bytes(image)
     run("info", sample, error=b"META_BG 0x00000010")
+    run("info", sample, "--json", error=b"META_BG 0x00000010")
     run("ls", sample, error=b"META_BG 0x00000010")
 
     # Move both volumes into MBR slots after a partition with no recognized filesystem.
@@ -189,8 +265,12 @@ def check_cli(target, tmp):
     run("ls", sample, "--volume", "2", error=b"no volume #2")
     image[85 * 512 + 1024 + 0x61] |= 0x80
     sample.write_bytes(image)
-    partial = run("info", sample)
-    assert b"partition 3: unsupported ext4 feature: INLINE_DATA 0x00008000" in partial
+    issue = "partition 3: unsupported ext4 feature: INLINE_DATA 0x00008000"
+    partial = run("info", sample, warning=issue.encode())
+    structured = report("info", sample)
+    assert structured["warnings"] == [issue]
+    assert [v["partition"] for v in structured["volumes"]] == [1]
+    assert [p["index"] for p in structured["partitions"]] == [0, 1, 3]
     assert b"#0 ntfs" in partial and b"#1 ext4" not in partial
     assert b"record 7" in run("stat", sample, "/big.bin")
     for index, path in [("0", NTFS), ("1", EXT4)]:
@@ -199,7 +279,7 @@ def check_cli(target, tmp):
         expected = tmp / ("expected-" + index)
         run("export", path, "/big.bin", expected)
         assert dest.read_bytes() == expected.read_bytes()
-    print(f"{target}: walk, no overwrite, arguments, exit status, text, binary, ADS, valid length and volume selection passed")
+    print(f"{target}: JSON, diagnostics, damaged entries, walk, no overwrite, arguments, exit status, text, binary, ADS, valid length and volume selection passed")
 
 
 if __name__ == "__main__":
