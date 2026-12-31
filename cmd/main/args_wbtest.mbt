@@ -82,3 +82,36 @@ test "JSON is opt-in only for metadata commands and respects literal paths" {
     assert_true(parse_command(args) is Err(_))
   }
 }
+
+///|
+test "CLI accepts unsigned decimal byte ranges without narrowing to 32 bits" {
+  guard parse_command([
+      "cat", "--length", "0", "disk", "/x", "--offset", "4294967297",
+    ])
+    is Ok(cat) else {
+    fail("valid window rejected")
+  }
+  assert_eq(cat.offset, 4294967297L)
+  assert_eq(cat.length, 0L)
+  guard parse_command([
+      "export", "disk", "/x", "out", "--length", "9223372036854775807",
+    ])
+    is Ok(cmd) else {
+    fail("max length rejected")
+  }
+  assert_eq(cmd.offset, 0L)
+  assert_eq(cmd.length, 0x7FFFFFFFFFFFFFFFL)
+  for flag in ["--offset", "--length"] {
+    for
+      bad in [
+        "", "+1", "-1", " 2", "2.0", "0x10", "9223372036854775808", "18446744073709551616",
+      ] {
+      assert_true(parse_command(["cat", "d", "p", flag, bad]) is Err(_))
+    }
+    assert_true(parse_command(["stat", "d", "p", flag, "0"]) is Err(_))
+    assert_true(
+      parse_command(["export", "d", "p", "f", flag, "1", flag, "1"]) is Err(_),
+    )
+    assert_true(parse_command(["cat", "d", "p", flag]) is Err(_))
+  }
+}

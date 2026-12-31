@@ -25,6 +25,8 @@ fn usage() -> Unit {
   println(
     "  --out <file>  (cat) write the bytes unchanged instead of printing them",
   )
+  println("  --offset <n>  cat/export start at byte n (default 0)")
+  println("  --length <n>  cat/export read up to n bytes (default to EOF)")
   println("  export and cat --out require a new output file")
   println(
     "  --json        info/partitions/ls/stat/streams emit one JSON object",
@@ -76,16 +78,6 @@ fn describe_partition(part : @partition.Partition) -> String {
   part.sector_count.to_string() +
   "  size=" +
   format_size(part.sector_count * 512L)
-}
-
-///|
-fn read_image(path : String) -> @block.Image {
-  let bytes = @fs.read_file_to_bytes(path) catch {
-    _ => exit_error("cannot read " + path)
-  }
-  @block.Image::from_bytes(bytes) catch {
-    err => exit_error(@block.reason_of(err))
-  }
 }
 
 ///|
@@ -190,35 +182,28 @@ fn cmd_streams(streams : Array[@vfs.Stream]) -> Unit {
 }
 
 ///|
-/// 先完整验证文本，再向终端写任何内容。写文件时直接使用原始字节。
-fn emit_file(path : String, data : Bytes, output : String?) -> Unit {
-  if output is Some(dest) {
-    // 不能只比较路径字符串，另一个路径也可能指向输入镜像。
-    if @fs.path_exists(dest) {
-      exit_error("cannot write " + dest + ": output already exists")
-    }
-    @fs.write_bytes_to_file(dest, data) catch {
-      _ => exit_error("cannot write " + dest)
-    }
-    println("wrote " + dest + " (" + data.length().to_string() + " bytes)")
-    return
-  }
-  let msg = path +
-    " is not text (" +
-    data.length().to_string() +
-    " bytes, contains NUL or invalid UTF-8); use cat --out <file> or export to keep the bytes unchanged"
-  for byte in data {
-    if byte == Byte::default() {
-      exit_error(msg)
+fn emit_file(
+  cmd : Command,
+  file : @vfs.File,
+) -> Result[Unit, String] raise @vfs.VfsError {
+  if cmd.output is Some(dest) {
+    match @hostio.export_file(dest, file, cmd.offset, cmd.length) {
+      Err(reason) => return Err(reason)
+      Ok(written) => {
+        println("wrote " + dest + " (" + written.to_string() + " bytes)")
+        return Ok(())
+      }
     }
   }
-  let text = @utf8.decode(data) catch { _ => exit_error(msg) }
-  write_text(text)
+  let data = file.read_at(cmd.offset, cmd.length)
+  @hostio.write_text(cmd.path, data)
 }
 
 ///|
-fn run(cmd : Command) -> Unit raise @vfs.VfsError {
-  let img = read_image(cmd.image)
+fn run(
+  cmd : Command,
+  img : @block.Image,
+) -> Result[Unit, String] raise @vfs.VfsError {
   let scan = @vfs.scan(img)
   // 在写 stdout 之前完成错误检查，损坏的裸卷不能留下半份报告。
   if cmd.action == "info" || cmd.action == "partitions" {
@@ -241,12 +226,12 @@ fn run(cmd : Command) -> Unit raise @vfs.VfsError {
         println(describe_partition(part))
       }
     }
-    return
+    return Ok(())
   }
   let vol = scan.volume(cmd.volume)
   if cmd.json {
     println(volume_json(cmd, vol).stringify())
-    return
+    return Ok(())
   }
   match cmd.action {
     "ls" =>
@@ -265,9 +250,10 @@ fn run(cmd : Command) -> Unit raise @vfs.VfsError {
       }
     "stat" => cmd_stat(cmd.path, vol.stat(cmd.path))
     "streams" => cmd_streams(vol.streams(cmd.path))
-    "cat" | "export" => emit_file(cmd.path, vol.read_spec(cmd.path), cmd.output)
-    _ => exit_error("unknown command: " + cmd.action)
+    "cat" | "export" => return emit_file(cmd, vol.open_spec(cmd.path))
+    _ => return Err("unknown command: " + cmd.action)
   }
+  Ok(())
 }
 
 ///|
@@ -277,8 +263,19 @@ fn main {
     usage()
     return
   }
-  match parse_command(args) {
+  let cmd = match parse_command(args) {
     Err(message) => exit_error(message + " (see --help)")
-    Ok(cmd) => run(cmd) catch { err => exit_error(@vfs.describe_error(err)) }
+    Ok(cmd) => cmd
+  }
+  let source = match @hostio.open(cmd.image) {
+    Ok(source) => source
+    Err(reason) => exit_error(reason)
+  }
+  let result = run(cmd, source.image) catch {
+    err => Err(@vfs.describe_error(err))
+  }
+  source.close()
+  if result is Err(message) {
+    exit_error(message)
   }
 }

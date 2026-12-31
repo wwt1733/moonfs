@@ -111,25 +111,29 @@ fn main {
     @diagnostics.write_line("usage: moon run examples/walk -- <image>")
     @env.exit(1)
   }
-  let bytes = @fs.read_file_to_bytes(path) catch {
-    _ => {
-      @diagnostics.write_line("cannot read " + path)
+  let source = match @hostio.open(path) {
+    Ok(source) => source
+    Err(message) => {
+      @diagnostics.write_line(message)
       @env.exit(1)
     }
   }
-  let img = @block.Image::from_bytes(bytes) catch {
-    err => {
-      @diagnostics.write_line("bad image: " + @block.reason_of(err))
-      @env.exit(1)
-    }
+  let complete = walk_image(path, source.image)
+  source.close()
+  if !complete {
+    @env.exit(1)
   }
+}
+
+///|
+fn walk_image(path : String, img : @block.Image) -> Bool {
   let scan = @vfs.scan(img)
   for issue in scan.issues {
     @diagnostics.write_line("warning: " + @vfs.describe_error(issue))
   }
   if scan.volumes.is_empty() {
     @diagnostics.write_line("no readable volume in " + path)
-    @env.exit(1)
+    return false
   }
   let mut failed = false
   for i, vol in scan.volumes {
@@ -149,7 +153,5 @@ fn main {
       failed = true
     }
   }
-  if failed {
-    @env.exit(1)
-  }
+  !failed
 }

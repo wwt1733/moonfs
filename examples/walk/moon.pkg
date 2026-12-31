@@ -2,7 +2,7 @@ import {
   "wwt1733/moonfs/internal/diagnostics",
   "wwt1733/moonfs/src/block",
   "wwt1733/moonfs/src/vfs",
-  "moonbitlang/x/fs",
+  "wwt1733/moonfs/internal/hostio",
   "moonbitlang/core/env",
 }
 

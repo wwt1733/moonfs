@@ -1,0 +1,16 @@
+import {
+  "wwt1733/moonfs/src/block",
+  "wwt1733/moonfs/src/vfs",
+  "moonbitlang/x/fs",
+  "moonbitlang/core/encoding/utf8",
+}
+
+options(
+  "native-stub": [ "file.c" ],
+  targets: {
+    "node.mbt": [ "js" ],
+    "native.mbt": [ "native", "llvm" ],
+    "disk.mbt": [ "js", "native", "llvm" ],
+    "moonrun.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

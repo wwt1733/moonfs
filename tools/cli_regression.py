@@ -160,6 +160,21 @@ def check_cli(target, tmp):
     run("cat", NTFS, "/hello.txt:meta", "--out", dest)
     assert dest.read_bytes() == b"ads:meta\n"
 
+    # File offsets are logical bytes, for both the default stream and ADS.
+    for image in (NTFS, EXT4):
+        assert run("cat", image, "/hello.txt", "--offset", "7", "--length", "6") == b"moonfs"
+        assert run("cat", image, "/hello.txt", "--offset", "13", "--length", "99") == b"\n"
+        assert run("cat", image, "/hello.txt", "--offset", "4294967297") == b""
+    assert run("cat", NTFS, "/hello.txt:meta", "--offset", "4", "--length", "4") == b"meta"
+    for opt in ("--offset", "--length"):
+        run("stat", NTFS, "/hello.txt", opt, "1", error=b"only valid for cat and export")
+        run("cat", NTFS, "/hello.txt", opt, "-1", error=b"invalid " + opt.encode())
+        run("cat", NTFS, "/hello.txt", opt, "9223372036854775808", error=b"invalid " + opt.encode())
+    empty = tmp / "empty"
+    run("export", NTFS, "/hello.txt", empty, "--length", "0")
+    assert empty.read_bytes() == b""
+    run("cat", NTFS, "/hello.txt", "--out", empty, "--length", "0", error=b"output already exists")
+
     sample = tmp / "sample.img"
     # A bad record or inode must not look like a verified empty file.
     for path in (NTFS, EXT4):
@@ -195,6 +210,12 @@ def check_cli(target, tmp):
         struct.pack_into("<I", image, attr + 16, len(text))
         image[value:value + len(text)] = text
         sample.write_bytes(image)
+        if text == "中🦊".encode():
+            # The second byte of a UTF-8 character is not valid text on its own.
+            run("cat", sample, "/hello.txt", "--offset", "1", "--length", "1", error=b"is not text")
+            window = tmp / "byte"
+            run("cat", sample, "/hello.txt", "--offset", "1", "--length", "1", "--out", window)
+            assert window.read_bytes() == text[1:2]
         if text in (b"a\x00b", b"\xff\xfe"):
             message = run("cat", sample, "/hello.txt", error=b"is not text")
             assert text not in message
@@ -216,7 +237,12 @@ def check_cli(target, tmp):
         sample.write_bytes(image)
         dest = tmp / f"record-{record}"
         run("export", sample, name, dest)
-        assert dest.read_bytes() == pattern[:valid] + bytes(len(pattern) - valid), name
+        expected_data = pattern[:valid] + bytes(len(pattern) - valid)
+        assert dest.read_bytes() == expected_data, name
+        offset = max(0, valid - 3)
+        clipped = tmp / f"record-{record}-range"
+        run("export", sample, name, clipped, "--offset", str(offset), "--length", "9")
+        assert clipped.read_bytes() == expected_data[offset:offset + 9]
 
     # Give the existing two-cluster stream a name. Make space before the runlist,
     # keeping the end marker and the record's used length in sync.
@@ -279,7 +305,36 @@ def check_cli(target, tmp):
         expected = tmp / ("expected-" + index)
         run("export", path, "/big.bin", expected)
         assert dest.read_bytes() == expected.read_bytes()
-    print(f"{target}: JSON, diagnostics, damaged entries, walk, no overwrite, arguments, exit status, text, binary, ADS, valid length and volume selection passed")
+    # Fail beyond the first successful 64 KiB without invalidating the directory.
+    # ext4.img uses a 4096-byte block and 256-byte inodes in group 0.
+    damaged = bytearray(EXT4.read_bytes())
+    table, = struct.unpack_from("<I", damaged, 4096 + 8)
+    root = table * 4096 + 12 * 256 + 40
+    assert struct.unpack_from("<HHHH", damaged, root) == (0xf30a, 4, 4, 0)
+    third = root + 12 + 2 * 12
+    assert struct.unpack_from("<I", damaged, third) == (24,)
+    struct.pack_into("<I", damaged, third + 8, 5000)
+    sample.write_bytes(damaged)
+    complete = (tmp / "expected-1").read_bytes()
+    head = tmp / "range-head"
+    run("export", sample, "/big.bin", head, "--length", "65536")
+    assert head.read_bytes() == complete[:65536]
+    partial = tmp / "must-not-survive"
+    run("export", sample, "/big.bin", partial, error=b"cannot read data block")
+    assert not partial.exists()
+    run("cat", sample, "/big.bin", "--out", partial, "--offset", "98304", error=b"cannot read data block")
+    assert not partial.exists()
+    tail = tmp / "range-tail"
+    run("cat", sample, "/big.bin", "--out", tail, "--offset", "167936")
+    assert tail.read_bytes() == complete[167936:]
+    if target in ("native", "js") and sys.platform != "win32":
+        # Exclusive creation must reject even a link whose target does not exist.
+        missing = tmp / "absent"
+        alias = tmp / "dangling"
+        alias.symlink_to(missing)
+        run("export", NTFS, "/hello.txt", alias, error=b"output already exists")
+        assert alias.is_symlink() and not missing.exists()
+    print(f"{target}: JSON, diagnostics, damaged entries, walk, no overwrite, arguments, exit status, text, binary, ADS, valid length, ranges, cleanup and volume selection passed")
 
 
 if __name__ == "__main__":

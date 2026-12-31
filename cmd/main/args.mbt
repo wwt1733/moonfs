@@ -6,6 +6,8 @@ priv struct Command {
   path : String
   volume : Int32
   output : String?
+  offset : Int64
+  length : Int64
 }
 
 ///|
@@ -22,22 +24,27 @@ fn cli_args() -> Array[String] {
 
 ///|
 /// 在乘加前判断范围，防止 4294967296 回绕成卷 0。
-fn parse_index(text : String) -> Int32? {
+fn parse_decimal(text : String, maximum : Int64) -> Int64? {
   if text.is_empty() {
     return None
   }
-  let mut value = 0
+  let mut value = 0L
   for c in text {
     if c < '0' || c > '9' {
       return None
     }
-    let digit = c.to_int() - 48
-    if value > (0x7FFFFFFF - digit) / 10 {
+    let digit = (c.to_int() - 48).to_int64()
+    if value > (maximum - digit) / 10L {
       return None
     }
-    value = value * 10 + digit
+    value = value * 10L + digit
   }
   Some(value)
+}
+
+///|
+fn parse_index(text : String) -> Int32? {
+  parse_decimal(text, 0x7FFFFFFFL).map(fn(n) { n.to_int() })
 }
 
 ///|
@@ -45,6 +52,8 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
   let rest : Array[String] = []
   let mut volume : Int32? = None
   let mut output : String? = None
+  let mut offset : Int64? = None
+  let mut length : Int64? = None
   let mut json = false
   let mut i = 0
   while i < args.length() {
@@ -61,7 +70,7 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
         return Err("duplicate --json")
       }
       json = true
-    } else if arg == "--volume" || arg == "--out" {
+    } else if arg is ("--volume" | "--out" | "--offset" | "--length") {
       guard args.get(i) is Some(value) else {
         return Err(arg + " expects a value")
       }
@@ -75,6 +84,21 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
         volume = parse_index(value)
         if volume is None {
           return Err("invalid volume number: " + value)
+        }
+      } else if arg == "--offset" || arg == "--length" {
+        guard parse_decimal(value, 0x7FFFFFFFFFFFFFFFL) is Some(n) else {
+          return Err("invalid " + arg + ": " + value)
+        }
+        if arg == "--offset" {
+          if offset is Some(_) {
+            return Err("duplicate --offset")
+          }
+          offset = Some(n)
+        } else {
+          if length is Some(_) {
+            return Err("duplicate --length")
+          }
+          length = Some(n)
         }
       } else {
         if output is Some(_) {
@@ -111,6 +135,11 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
   if output is Some(_) && action != "cat" {
     return Err("--out is only valid for cat")
   }
+  if (offset is Some(_) || length is Some(_)) &&
+    action != "cat" &&
+    action != "export" {
+    return Err("--offset and --length are only valid for cat and export")
+  }
   if json && (action == "cat" || action == "export") {
     return Err("--json is not supported for " + action)
   }
@@ -120,6 +149,8 @@ fn parse_command(args : Array[String]) -> Result[Command, String] {
     image: rest[1],
     path: rest.get(2).unwrap_or("/"),
     volume: volume.unwrap_or(0),
+    offset: offset.unwrap_or(0L),
+    length: length.unwrap_or(0x7FFFFFFFFFFFFFFFL),
     output: if action == "export" {
       Some(rest[3])
     } else {
