@@ -59,3 +59,39 @@ test "NTFS: no disk read beyond valid length and no logical truncation" {
     assert_eq(bytes[512:].to_owned(), Bytes::make(488, b'\x00'))
   }
 }
+
+///|
+test "NTFS: run reads cross large sparse spans without truncating offsets" {
+  let calls : Array[(Int64, Int32)] = []
+  let img = @block.Image::from_reader(0x100010000L, fn(at, count) {
+    calls.push((at, count))
+    Ok(Bytes::make(count, b'Z'))
+  })
+  let runs : Array[@ntfs.Run] = [
+    { vcn: 0L, lcn: -1L, clusters: 0x800000L, sparse: true, },
+    { vcn: 0x800000L, lcn: 0x800001L, clusters: 3L, sparse: false, },
+    { vcn: 0x800003L, lcn: -1L, clusters: 2L, sparse: true, },
+  ]
+  let result = @ntfs.read_from_runs(img, 0L, 512, runs, 0xFFFFFFFEL, 1540L)
+  assert_eq(result, b"\x00\x00" + Bytes::make(1536, b'Z') + b"\x00\x00")
+  assert_eq(calls.length(), 1)
+  assert_eq(calls[0], (0x100000200L, 1536))
+  for
+    (at, count) in [
+      (-1L, 1L),
+      (0L, -1L),
+      (0L, 0x100000000L),
+      (0x7FFFFFFFFFFFFFFFL, 1L),
+    ] {
+    let bad = Ok(@ntfs.read_from_runs(img, 0L, 512, runs, at, count)) catch {
+      err => Err(err)
+    }
+    assert_true(bad is Err(Corrupt(_)))
+  }
+  let wrapped = [{ ..runs[1], vcn: 0L, lcn: 1L << 55, }]
+  let bad = Ok(@ntfs.read_from_runs(img, 0L, 512, wrapped, 0L, 1L)) catch {
+    err => Err(err)
+  }
+  assert_true(bad is Err(Corrupt(_)))
+  assert_eq(calls.length(), 1)
+}

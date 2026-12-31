@@ -5,39 +5,68 @@ pub suberror BlockError {
   OutOfBounds(offset~ : Int64, need~ : Int64, size~ : Int64)
   /// 扇区大小不是 2 的幂，或不在支持范围内。
   InvalidSectorSize(size~ : Int32)
+  /// 外部读取器的长度不能为负。
+  InvalidSize(size~ : Int64)
+  /// 宿主报告错误，或返回的字节数与请求不一致。
+  ReadFailed(offset~ : Int64, need~ : Int32, reason~ : String)
 }
 
 ///|
-/// 一块只读镜像。
-///
-/// `Image` 不做任何缓存：所有读取都直接落在传入的 `Bytes` 上，
-/// 因此同一份镜像可以被多个解析器共享，也可以在 wasm 里由宿主一次性
-/// 传入而不复制。
-pub(all) struct Image {
+priv struct Reader {
+  size : Int64
+  read_at : (Int64, Int32) -> Result[Bytes, String]
+}
+
+///|
+/// 只读镜像。通过 from_bytes 或 from_reader 构造，所有解析器都使用 read。
+pub struct Image {
+  /// 仅内存镜像包含原始数据。外部读取器在这里保留空字节。
   data : Bytes
   sector_size : Int32
+  priv reader : Reader?
 }
 
 ///|
-/// 从内存字节构造镜像。
-///
-/// `sector_size` 只接受 512 / 1024 / 2048 / 4096，与 NTFS BPB 和
-/// ext4 块大小可能出现的取值对齐。取其他值时报错，而不是猜一个。
+fn check_sector_size(size : Int32) -> Unit raise BlockError {
+  match size {
+    512 | 1024 | 2048 | 4096 => ()
+    _ => raise InvalidSectorSize(size~)
+  }
+}
+
+///|
+/// 保留原始字节，不复制。
 pub fn Image::from_bytes(
   data : Bytes,
   sector_size~ : Int32 = 512,
 ) -> Image raise BlockError {
-  let ok = match sector_size {
-    512 | 1024 | 2048 | 4096 => true
-    _ => false
-  }
-  if !ok {
-    raise InvalidSectorSize(size=sector_size)
-  }
-  { data, sector_size, }
+  check_sector_size(sector_size)
+  { data, sector_size, reader: None, }
 }
 
 ///|
+/// 创建有固定长度的只读镜像。回调按字节偏移精确读取指定数量的字节，
+/// 短读和超长返回均视为错误。使用期间由调用方保持数据源打开且内容不变。
+pub fn Image::from_reader(
+  size : Int64,
+  read_at : (Int64, Int32) -> Result[Bytes, String],
+  sector_size~ : Int32 = 512,
+) -> Image raise BlockError {
+  check_sector_size(sector_size)
+  if size < 0L {
+    raise InvalidSize(size~)
+  }
+  { data: b"", sector_size, reader: Some({ size, read_at, }), }
+}
+
+///|
+/// 是否持有完整的内存字节。
+pub fn Image::is_memory(self : Image) -> Bool {
+  self.reader is None
+}
+
+///|
+/// 兼容内存镜像的原始字节访问。读取器镜像始终返回空字节，不触发 I/O。
 pub fn Image::data(self : Image) -> Bytes {
   self.data
 }
@@ -50,7 +79,10 @@ pub fn Image::sector_size(self : Image) -> Int32 {
 ///|
 /// 镜像总字节数。
 pub fn Image::size(self : Image) -> Int64 {
-  self.data.length().to_int64()
+  match self.reader {
+    Some(reader) => reader.size
+    None => self.data.length().to_int64()
+  }
 }
 
 ///|
@@ -73,6 +105,21 @@ pub fn Image::read(
   let need = len.to_int64()
   if offset < 0L || need < 0L || offset > size - need {
     raise OutOfBounds(offset~, need~, size~)
+  }
+  if len == 0 {
+    return b""
+  }
+  if self.reader is Some(reader) {
+    match (reader.read_at)(offset, len) {
+      Ok(bytes) if bytes.length() == len => return bytes
+      Ok(bytes) =>
+        raise ReadFailed(
+          offset~,
+          need=len,
+          reason="reader returned " + bytes.length().to_string() + " byte(s)",
+        )
+      Err(reason) => raise ReadFailed(offset~, need=len, reason~)
+    }
   }
   let start = offset.to_int()
   @binio.slice(self.data, start, len) catch {
@@ -110,7 +157,7 @@ pub fn Image::read_sectors(
   let unit = self.sector_size.to_int64()
   let offset = sector_bytes(lba, unit)
   let need = sector_bytes(count, unit)
-  if need < 0L || need > self.size() {
+  if need < 0L || need > 0x7FFFFFFFL || lba > 0x7FFFFFFFFFFFFFFFL / unit {
     raise OutOfBounds(offset~, need~, size=self.size())
   }
   self.read(offset, need.to_int())
@@ -129,5 +176,13 @@ pub fn reason_of(err : BlockError) -> String {
       size.to_string() +
       " byte(s)"
     InvalidSectorSize(size~) => "invalid sector size " + size.to_string()
+    InvalidSize(size~) => "invalid image size " + size.to_string()
+    ReadFailed(offset~, need~, reason~) =>
+      "cannot read " +
+      need.to_string() +
+      " byte(s) at " +
+      offset.to_string() +
+      ": " +
+      reason
   }
 }

@@ -123,7 +123,7 @@ fn utf16le_to_string(raw : Bytes, off : Int32, len : Int32) -> String {
 pub fn read_gpt(img : @block.Image) -> Array[Partition] raise PartitionError {
   let sector_size = img.sector_size().to_int64()
   let header = img.read_sector(GPT_HEADER_LBA) catch {
-    err => raise Io(reason=io_reason(err))
+    err => raise Io(reason=@block.reason_of(err))
   }
   if !@binio.starts_with(header, 0, b"EFI PART") {
     raise Corrupt(reason="gpt signature not found in LBA 1")
@@ -157,7 +157,7 @@ pub fn read_gpt(img : @block.Image) -> Array[Partition] raise PartitionError {
   }
   let total = num_entries * entry_size
   let entries = img.read(entries_lba * sector_size, total.to_int()) catch {
-    err => raise Io(reason=io_reason(err))
+    err => raise Io(reason=@block.reason_of(err))
   }
   if @checksum.crc32(entries) != entries_crc {
     raise Corrupt(reason="gpt entry array crc mismatch")

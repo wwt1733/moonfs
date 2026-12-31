@@ -180,7 +180,7 @@ pub fn Superblock::open_at(
   img : @block.Image,
   base_offset : Int64,
 ) -> Superblock raise Ext4Error {
-  if base_offset < 0L || base_offset > img.size() {
+  if base_offset < 0L || base_offset > img.size() - SUPERBLOCK_OFFSET {
     raise Io(reason="ext4 base offset outside image")
   }
   let raw = img.read(base_offset + SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE.to_int()) catch {
@@ -277,6 +277,11 @@ pub fn parse_superblock(
   if blocks_count <= 0L || blocks_per_group <= 0L || inodes_per_group <= 0L {
     raise Corrupt(reason="superblock has a zero count where one is required")
   }
+  if base_offset < 0L ||
+    blocks_count > (0x7FFFFFFFFFFFFFFFL - base_offset) / block_size.to_int64() ||
+    first_data_block >= blocks_count {
+    raise Corrupt(reason="ext4 block count outside volume address range")
+  }
   if inodes_count > 0L && inodes_per_group > inodes_count {
     raise Corrupt(reason="inodes per group exceeds the total inode count")
   }
@@ -331,6 +336,26 @@ pub fn Superblock::size(self : Superblock) -> Int64 {
 /// 从 0 开始时，漏加它会把别处的数据当成文件内容读。
 pub fn Superblock::block_offset(self : Superblock, block : Int64) -> Int64 {
   self.base_offset + block * self.block_size.to_int64()
+}
+
+///|
+/// 超级块已保证卷末字节偏移可表示。外部指针仍须在相乘前验证，
+/// 防止错误指针跨到另一分区，或回绕到镜像开头。
+fn Superblock::read_offset(
+  self : Superblock,
+  block : Int64,
+  delta : Int64,
+  count : Int32,
+) -> Int64 raise Ext4Error {
+  if block < 0L ||
+    block >= self.blocks_count ||
+    delta < 0L ||
+    count < 0 ||
+    delta >
+    (self.blocks_count - block) * self.block_size.to_int64() - count.to_int64() {
+    raise Io(reason="cannot read data block outside volume")
+  }
+  self.block_offset(block) + delta
 }
 
 ///|

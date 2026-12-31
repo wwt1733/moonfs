@@ -163,3 +163,58 @@ pub fn lookup_cluster(runs : Array[Run], vcn : Int64) -> Int64?? {
   }
   None
 }
+
+///|
+/// 二分定位首个可能覆盖 vcn 的段。仅用于已按逻辑簇顺序组织的 runlist。
+fn first_run(runs : Array[Run], vcn : Int64) -> Int32 {
+  let mut left = 0
+  let mut right = runs.length()
+  while left < right {
+    let mid = left + (right - left) / 2
+    let run = runs[mid]
+    if vcn >= run.vcn && vcn - run.vcn >= run.clusters {
+      left = mid + 1
+    } else {
+      right = mid
+    }
+  }
+  left
+}
+
+///|
+/// 合并扩展记录后，段之间也必须有序且不重叠。
+fn check_run_order(runs : Array[Run]) -> Unit raise NtfsError {
+  let mut end = 0L
+  for run in runs {
+    if run.vcn < end ||
+      run.clusters <= 0L ||
+      run.clusters > 0x7FFFFFFFFFFFFFFFL - run.vcn {
+      raise Corrupt(reason="overlapping or invalid runlist extents")
+    }
+    end = run.vcn + run.clusters
+  }
+}
+
+///|
+/// 先验证乘加的上界，再从卷内簇号换算镜像偏移，防止回绕到更早的簇。
+fn physical_offset(
+  base : Int64,
+  run : Run,
+  vcn : Int64,
+  cluster : Int64,
+  within : Int64,
+) -> Int64 raise NtfsError {
+  if base < 0L ||
+    within < 0L ||
+    base > 0x7FFFFFFFFFFFFFFFL - within ||
+    run.lcn < 0L ||
+    cluster <= 0L {
+    raise Corrupt(reason="invalid physical cluster offset")
+  }
+  let maximum = (0x7FFFFFFFFFFFFFFFL - base - within) / cluster
+  let delta = vcn - run.vcn
+  if delta < 0L || run.lcn > maximum - delta {
+    raise Corrupt(reason="physical cluster offset overflow")
+  }
+  base + (run.lcn + delta) * cluster + within
+}

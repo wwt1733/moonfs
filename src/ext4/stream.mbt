@@ -1,8 +1,104 @@
 ///|
+/// 打开时只解析一次 extent 树。快符号链接的目标直接保存在 inode 中。
+pub struct InodeReader {
+  size : Int64
+  priv img : @block.Image
+  priv sb : Superblock
+  priv runs : Array[ExtentRun]
+  priv inline_data : Bytes?
+}
+
+///|
+/// 准备按逻辑字节偏移读取。特殊文件、加密文件等在打开时报告错误。
+pub fn open_inode(
+  img : @block.Image,
+  sb : Superblock,
+  inode : Inode,
+) -> InodeReader raise Ext4Error {
+  check_readable_inode(inode)
+  let size = inode.size
+  if size < 0L {
+    raise Corrupt(reason="negative inode size")
+  }
+  if size == 0L {
+    return { img, sb, size, runs: [], inline_data: None, }
+  }
+  if inode.is_symlink() && !inode.uses_extents() {
+    if size > 60L {
+      raise UnsupportedFeature(feature="slow symlink target")
+    }
+    if size > inode.block.length().to_int64() {
+      raise Corrupt(reason="symlink target is outside i_block")
+    }
+    return { img, sb, size, runs: [], inline_data: Some(inode.block), }
+  }
+  { img, sb, size, runs: extent_runs(img, sb, inode), inline_data: None, }
+}
+
+///|
+/// 从 offset 起读取至多 limit 个字节。洞及未初始化段保留零，不读取旧数据。
+pub fn InodeReader::read_at(
+  self : InodeReader,
+  offset : Int64,
+  limit : Int64,
+) -> Bytes raise Ext4Error {
+  if offset < 0L || limit < 0L {
+    raise Corrupt(reason="negative read offset or limit")
+  }
+  if offset >= self.size || limit == 0L {
+    return b""
+  }
+  let length = Int64::min(limit, self.size - offset)
+  if length > 0x7FFFFFFFL {
+    raise UnsupportedFeature(feature="file too large for an in-memory read")
+  }
+  let end = offset + length
+  if self.inline_data is Some(bytes) {
+    return bytes[offset.to_int():end.to_int()].to_owned()
+  }
+  let out = FixedArray::make(length.to_int(), b'\x00')
+  let block = self.sb.block_size.to_int64()
+  // extent_runs 保证区间有序且互不相交，跳过完全位于请求之前的段。
+  let mut left = 0
+  let mut right = self.runs.length()
+  while left < right {
+    let mid = left + (right - left) / 2
+    let run = self.runs[mid]
+    if run.logical + run.length <= offset / block {
+      left = mid + 1
+    } else {
+      right = mid
+    }
+  }
+  for index in left..<self.runs.length() {
+    let run = self.runs[index]
+    let start = run.logical * block
+    if start >= end {
+      break
+    }
+    if run.uninitialized {
+      continue
+    }
+    let from = Int64::max(start, offset)
+    let to = Int64::min(start + run.length * block, end)
+    let count = (to - from).to_int()
+    let at = self.sb.read_offset(run.physical, from - start, count)
+    let data = self.img.read(at, count) catch {
+      err =>
+        raise Io(
+          reason="cannot read data block " +
+            run.physical.to_string() +
+            ": " +
+            @block.reason_of(err),
+        )
+    }
+    out.blit_from_bytes((from - offset).to_int(), data, 0, count)
+  }
+  Bytes::from_array(out)
+}
+
+///|
 /// 读出一个 inode 的完整内容。
-///
-/// 未初始化段保持零：文件长度已经算上它，但磁盘上没有真实数据。跳过它
-/// 比读出磁盘上的旧字节安全——那些字节可能属于已被删除的文件。
 pub fn read_inode_data(
   img : @block.Image,
   sb : Superblock,
@@ -19,74 +115,5 @@ pub fn read_inode_prefix(
   inode : Inode,
   limit : Int64,
 ) -> Bytes raise Ext4Error {
-  check_readable_inode(inode)
-  if limit < 0L || inode.size < 0L {
-    raise Corrupt(reason="negative inode size or read limit")
-  }
-  let size = if limit < inode.size { limit } else { inode.size }
-  if size > 0x7FFFFFFFL {
-    raise UnsupportedFeature(feature="file too large for an in-memory read")
-  }
-  if size == 0L {
-    return b""
-  }
-  // 快符号链接：目标路径直接存在 i_block 的 60 字节里，不占数据块
-  if inode.is_symlink() && !inode.uses_extents() {
-    if inode.size > 60L {
-      raise UnsupportedFeature(feature="slow symlink target")
-    }
-    return @binio.slice(inode.block, 0, size.to_int()) catch {
-      _ => raise Corrupt(reason="symlink target is outside i_block")
-    }
-  }
-  let runs = extent_runs(img, sb, inode)
-  read_runs(img, sb, runs, size)
-}
-
-///|
-fn read_runs(
-  img : @block.Image,
-  sb : Superblock,
-  runs : Array[ExtentRun],
-  size : Int64,
-) -> Bytes raise Ext4Error {
-  let total = size.to_int()
-  let out = FixedArray::make(total, b'\x00')
-  let block_size = sb.block_size.to_int64()
-  for run in runs {
-    // 未初始化段对应的位置保持零，不去读磁盘
-    if run.uninitialized {
-      continue
-    }
-    let mut k = 0L
-    while k < run.length {
-      let logical = run.logical + k
-      let byte_start = logical * block_size
-      if byte_start >= size {
-        break
-      }
-      let remaining = size - byte_start
-      let count = if block_size < remaining {
-        block_size.to_int()
-      } else {
-        remaining.to_int()
-      }
-      let data = img.read(sb.block_offset(run.physical + k), count) catch {
-        err =>
-          raise Io(
-            reason="cannot read data block " +
-              (run.physical + k).to_string() +
-              ": " +
-              @block.reason_of(err),
-          )
-      }
-      let mut j = 0
-      while j < count {
-        out[byte_start.to_int() + j] = data.at(j)
-        j = j + 1
-      }
-      k = k + 1L
-    }
-  }
-  Bytes::from_array(out)
+  open_inode(img, sb, inode).read_at(0L, limit)
 }

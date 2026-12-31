@@ -143,3 +143,23 @@ test "volume serial is read from 0x48" {
   let vol = @ntfs.parse_boot_sector(Bytes::from_array(arr))
   assert_eq(vol.serial_number, 0x1234ABCDL)
 }
+
+///|
+test "NTFS: impossible volume sizes and MFT pointers fail before offset multiplication" {
+  for sectors in [0L, -1L, 1L << 55] {
+    let boot = ntfs_boot_sector(512L, 8L, sectors, 4L, 0xF6L, 1L)
+    let result = Ok(@ntfs.parse_boot_sector(boot)) catch { err => Err(err) }
+    assert_true(result is Err(BadGeometry(_)))
+  }
+  let bad = ntfs_boot_sector(512L, 8L, 0x20000L, (1L << 52) + 4L, 0xF6L, 1L)
+  let wrapped = Ok(@ntfs.parse_boot_sector(bad)) catch { err => Err(err) }
+  assert_true(wrapped is Err(Corrupt(_)))
+  let normal = ntfs_boot_sector(512L, 8L, 0x20000L, 4L, 0xF6L, 1L)
+  let img = @block.Image::from_reader(0x7FFFFFFFFFFFFFFFL, fn(_, _) {
+    Ok(normal)
+  })
+  let late = Ok(@ntfs.Volume::open(img, (1L << 54) - 2L)) catch {
+    err => Err(err)
+  }
+  assert_true(late is Err(BadGeometry(_)))
+}

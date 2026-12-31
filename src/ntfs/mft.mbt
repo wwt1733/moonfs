@@ -161,6 +161,7 @@ pub fn Mft::open(img : @block.Image, vol : Volume) -> Mft raise NtfsError {
     }
     None => ()
   }
+  check_run_order(mft.runs)
   mft
 }
 
@@ -178,43 +179,73 @@ pub fn read_from_runs(
   byte_offset : Int64,
   len : Int64,
 ) -> Bytes raise NtfsError {
-  let out : Array[Byte] = []
-  let cluster = cluster_size.to_int64()
-  let mut pos = byte_offset
-  let mut remaining = len
-  while remaining > 0L {
-    let vcn = pos / cluster
-    let in_cluster = pos % cluster
-    let mut chunk = cluster - in_cluster
-    if chunk > remaining {
-      chunk = remaining
-    }
-    match lookup_cluster(runs, vcn) {
-      Some(Some(lcn)) => {
-        let at = base_offset + lcn * cluster + in_cluster
-        let bytes = img.read(at, chunk.to_int()) catch {
-          err =>
-            raise Io(
-              reason="cannot read cluster data: " + @block.reason_of(err),
-            )
-        }
-        for i in 0..<bytes.length() {
-          out.push(bytes.at(i))
-        }
-      }
-      Some(None) =>
-        for _ in 0..<chunk.to_int() {
-          out.push(Byte::default())
-        }
-      None =>
-        raise Corrupt(
-          reason="runlist does not cover byte offset " + pos.to_string(),
-        )
-    }
-    pos = pos + chunk
-    remaining = remaining - chunk
+  if cluster_size <= 0 ||
+    byte_offset < 0L ||
+    len < 0L ||
+    len > 0x7FFFFFFFL ||
+    byte_offset > 0x7FFFFFFFFFFFFFFFL - len {
+    raise Corrupt(reason="invalid runlist byte range")
   }
-  Bytes::from_array(out)
+  if len == 0L {
+    return b""
+  }
+  let cluster = cluster_size.to_int64()
+  let mut index = first_run(runs, byte_offset / cluster)
+  let mut pos = byte_offset
+  let end = byte_offset + len
+  let mut buffer : FixedArray[Byte]? = None
+  while pos < end {
+    let vcn = pos / cluster
+    let within = pos % cluster
+    guard runs.get(index) is Some(run) &&
+      run.vcn >= 0L &&
+      vcn >= run.vcn &&
+      vcn - run.vcn < run.clusters else {
+      raise Corrupt(
+        reason="runlist does not cover byte offset " + pos.to_string(),
+      )
+    }
+    let clusters = run.clusters - (vcn - run.vcn)
+    // 同一物理段内一次读取，无需逐簇跨越宿主边界。先比较簇数，避免巨大稀疏段乘法溢出。
+    let remaining = end - pos
+    let count = if clusters > (remaining + within - 1L) / cluster {
+      remaining
+    } else {
+      clusters * cluster - within
+    }
+    let data = if run.sparse {
+      None
+    } else {
+      let at = physical_offset(base_offset, run, vcn, cluster, within)
+      let part = img.read(at, count.to_int()) catch {
+        err =>
+          raise Io(reason="cannot read cluster data: " + @block.reason_of(err))
+      }
+      if count == len {
+        return part
+      }
+      Some(part)
+    }
+    let out = match buffer {
+      Some(bytes) => bytes
+      None => {
+        let bytes = FixedArray::make(len.to_int(), Byte::default())
+        buffer = Some(bytes)
+        bytes
+      }
+    }
+    if data is Some(bytes) {
+      out.blit_from_bytes(
+        (pos - byte_offset).to_int(),
+        bytes,
+        0,
+        count.to_int(),
+      )
+    }
+    pos += count
+    index += 1
+  }
+  Bytes::from_array(buffer.unwrap())
 }
 
 ///|
@@ -226,6 +257,10 @@ pub fn Mft::read_record(
 ) -> Bytes raise NtfsError {
   if number < 0L {
     raise Corrupt(reason="negative MFT record number")
+  }
+  if self.record_size <= 0 ||
+    number > 0x7FFFFFFFFFFFFFFFL / self.record_size.to_int64() {
+    raise Corrupt(reason="MFT record offset overflow")
   }
   let offset = number * self.record_size.to_int64()
   read_from_runs(

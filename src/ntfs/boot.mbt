@@ -138,6 +138,9 @@ pub fn Volume::open(
     err => raise Io(reason="cannot read boot sector: " + @block.reason_of(err))
   }
   let parsed = parse_boot_sector(boot)
+  if parsed.size() > 0x7FFFFFFFFFFFFFFFL - offset {
+    raise BadGeometry(reason="NTFS volume end overflows byte offset")
+  }
   { ..parsed, base_offset: offset, }
 }
 
@@ -166,10 +169,18 @@ pub fn parse_boot_sector(boot : Bytes) -> Volume raise NtfsError {
     )
   }
   let total_sectors = rd_i64(boot, 0x28)
+  if total_sectors <= 0L ||
+    total_sectors > 0x7FFFFFFFFFFFFFFFL / bytes_per_sector {
+    raise BadGeometry(reason="NTFS sector count outside byte offset range")
+  }
   let mft_lcn = rd_i64(boot, 0x30)
   let mft_mirror_lcn = rd_i64(boot, 0x38)
   if mft_lcn <= 0L || mft_mirror_lcn <= 0L {
     raise Corrupt(reason="mft location is not positive")
+  }
+  let last_cluster = (total_sectors - 1L) / sectors_per_cluster
+  if mft_lcn > last_cluster || mft_mirror_lcn > last_cluster {
+    raise Corrupt(reason="MFT location outside the NTFS volume")
   }
   {
     bytes_per_sector: bytes_per_sector.to_int(),

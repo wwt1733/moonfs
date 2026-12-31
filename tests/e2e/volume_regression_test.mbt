@@ -131,3 +131,35 @@ test "ext4 单条 extent 损坏仅列表降级，stat 和 read 仍报告错误" 
   let data = Ok(encrypted.read("/big.bin")) catch { err => Err(err) }
   assert_true(data is Err(Unsupported(_)))
 }
+
+///|
+test "ext4 卷尾不可回绕，过大的 inode 表指针不触发第二次磁盘读取" {
+  let raw = load_for_vfs("ext4.img").unwrap().data()
+  let sb = raw[1024:2048].to_owned()
+  let bad = Ok(@ext4.parse_superblock(sb, 0x7FFFFFFFFFFFFFFFL - 4096L)) catch {
+    err => Err(err)
+  }
+  assert_true(bad is Err(Corrupt(_)))
+  let header = sb.to_fixedarray()
+  header[0x150 + 2] = b'\x08' // 2^51 个块，每块 4096 字节。
+  let huge = Ok(@ext4.parse_superblock(Bytes::from_array(header), 0L)) catch {
+    err => Err(err)
+  }
+  assert_true(huge is Err(Corrupt(_)))
+  let mut reads = 0
+  let img = @block.Image::from_reader(0x7FFFFFFFFFFFFFFFL, fn(at, n) {
+    reads += 1
+    if at != 4096L || n != 64 {
+      return Err("unexpected inode read")
+    }
+    let desc = raw[4096:4160].to_fixedarray()
+    desc[0x28] = b'\xff'
+    desc[0x29] = b'\xff'
+    Ok(Bytes::from_array(desc))
+  })
+  let invalid = Ok(@ext4.read_inode(img, @ext4.parse_superblock(sb, 0L), 12L)) catch {
+    err => Err(err)
+  }
+  assert_true(invalid is Err(Io(_)))
+  assert_eq(reads, 1)
+}

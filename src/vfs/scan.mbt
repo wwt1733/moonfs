@@ -40,14 +40,6 @@ pub fn Scan::partition_index(self : Scan, vol : Volume) -> Int32? {
 }
 
 ///|
-fn ext4_error(err : @ext4.Ext4Error) -> VfsError {
-  match err {
-    UnsupportedFeature(_) => Unsupported(reason=@ext4.describe_error(err))
-    _ => Corrupt(reason=@ext4.describe_error(err))
-  }
-}
-
-///|
 /// 无匹配签名返回 None。格式已识别时保留几何、MFT 或特性错误。
 fn open_at(img : @block.Image, start_lba : Int64) -> Volume? raise VfsError {
   let ntfs = Some(@ntfs.Volume::open(img, start_lba)) catch {

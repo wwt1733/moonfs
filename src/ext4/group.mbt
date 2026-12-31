@@ -32,7 +32,11 @@ pub fn read_group_desc(
     )
   }
   let table_block = sb.desc_table_block()
-  let offset = sb.block_offset(table_block) + index * sb.desc_size.to_int64()
+  let offset = sb.read_offset(
+    table_block,
+    index * sb.desc_size.to_int64(),
+    sb.desc_size,
+  )
   let raw = img.read(offset, sb.desc_size) catch {
     err =>
       raise Io(reason="cannot read group descriptor: " + @block.reason_of(err))

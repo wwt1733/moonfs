@@ -38,21 +38,6 @@ pub fn Partition::end_lba(self : Partition) -> Int64 {
 }
 
 ///|
-fn io_reason(err : @block.BlockError) -> String {
-  match err {
-    OutOfBounds(offset~, need~, size~) =>
-      "need " +
-      need.to_string() +
-      " byte(s) at " +
-      offset.to_string() +
-      ", image is " +
-      size.to_string() +
-      " byte(s)"
-    InvalidSectorSize(size~) => "invalid sector size " + size.to_string()
-  }
-}
-
-///|
 fn rd_u8(buf : Bytes, off : Int32) -> Int64 raise PartitionError {
   @binio.u8(buf, off) catch {
     _ => raise Corrupt(reason="field read out of range at " + off.to_string())
@@ -102,7 +87,7 @@ const MBR_ENTRY_BASE : Int32 = 446
 /// 由调用方决定是否改走 GPT 路径。
 pub fn read_mbr(img : @block.Image) -> Array[Partition] raise PartitionError {
   let sector = img.read_sector(0L) catch {
-    err => raise Io(reason=io_reason(err))
+    err => raise Io(reason=@block.reason_of(err))
   }
   parse_mbr_sector(sector)
 }

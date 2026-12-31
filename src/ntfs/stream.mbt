@@ -1,40 +1,75 @@
 ///|
-/// 读取一个属性的全部内容。
-///
-/// 常驻属性直接返回内嵌值；非常驻走 runlist；被压缩的交给压缩层；
-/// 被 EFS 加密的明确报错而不是返回密文——返回密文会让调用方以为
-/// "读到了内容"，而实际拿到的是不可解释的字节。
+/// 打开后保留目标属性及其 runlist，后续读取无需重新遍历路径或 MFT。
+pub struct StreamReader {
+  size : Int64
+  priv img : @block.Image
+  priv vol : Volume
+  priv attr : Attribute?
+}
+
+///|
+fn attribute_reader(
+  img : @block.Image,
+  vol : Volume,
+  attr : Attribute,
+  path : String,
+) -> StreamReader raise NtfsError {
+  if attr.is_encrypted() {
+    raise Encrypted(path~)
+  }
+  if attr.data_size < 0L || attr.initialized_size < 0L {
+    raise Corrupt(reason="negative attribute size")
+  }
+  if !attr.non_resident && attr.data_size > attr.value.length().to_int64() {
+    raise Corrupt(reason="resident attribute is shorter than its data size")
+  }
+  check_run_order(attr.runs)
+  { size: attr.data_size, img, vol, attr: Some(attr), }
+}
+
+///|
+/// 从数据流的逻辑偏移开始读取，自动截到 EOF。只解压与请求相交的压缩单元。
+pub fn StreamReader::read_at(
+  self : StreamReader,
+  offset : Int64,
+  limit : Int64,
+) -> Bytes raise NtfsError {
+  if offset < 0L || limit < 0L {
+    raise Corrupt(reason="negative read offset or limit")
+  }
+  guard self.attr is Some(attr) else { return b"" }
+  if offset >= self.size || limit == 0L {
+    return b""
+  }
+  let count = Int64::min(limit, self.size - offset)
+  if count > 0x7FFFFFFFL {
+    raise Corrupt(reason="in-memory read too large")
+  }
+  if !attr.non_resident {
+    if offset == 0L && count == attr.value.length().to_int64() {
+      return attr.value
+    }
+    return attr.value[offset.to_int():(offset + count).to_int()].to_owned()
+  }
+  read_nonresident(
+    self.img,
+    self.vol,
+    attr,
+    offset,
+    count,
+    compressed=attr.is_compressed(),
+  )
+}
+
+///|
+/// 读取一个属性的全部内容。EFS 加密属性拒绝返回密文。
 pub fn read_attribute_data(
   img : @block.Image,
   vol : Volume,
   attr : Attribute,
   path : String,
 ) -> Bytes raise NtfsError {
-  read_attribute_prefix(img, vol, attr, path, attr.data_size)
-}
-
-///|
-fn read_attribute_prefix(
-  img : @block.Image,
-  vol : Volume,
-  attr : Attribute,
-  path : String,
-  limit : Int64,
-) -> Bytes raise NtfsError {
-  if attr.is_encrypted() {
-    raise Encrypted(path~)
-  }
-  if limit < 0L || attr.data_size < 0L {
-    raise Corrupt(reason="negative attribute size or read limit")
-  }
-  let count = if limit < attr.data_size { limit } else { attr.data_size }
-  if !attr.non_resident {
-    if count >= attr.value.length().to_int64() {
-      return attr.value
-    }
-    return attr.value[:count.to_int()].to_owned()
-  }
-  read_nonresident(img, vol, attr, count, compressed=attr.is_compressed())
+  attribute_reader(img, vol, attr, path).read_at(0L, attr.data_size)
 }
 
 ///|
@@ -44,24 +79,28 @@ fn read_nonresident(
   img : @block.Image,
   vol : Volume,
   attr : Attribute,
+  offset : Int64,
   count : Int64,
   compressed~ : Bool,
 ) -> Bytes raise NtfsError {
   if count < 0L || count > 0x7FFFFFFFL || attr.initialized_size < 0L {
     raise Corrupt(reason="invalid stream length or in-memory read too large")
   }
-  let valid = if attr.initialized_size < count {
-    attr.initialized_size
-  } else {
-    count
-  }
+  let valid = Int64::max(0L, Int64::min(count, attr.initialized_size - offset))
   if valid == 0L {
     return Bytes::make(count.to_int(), Byte::default())
   }
   let data = if compressed {
-    decompress_prefix(img, vol, attr, valid)
+    decompress_range(img, vol, attr, offset, valid)
   } else {
-    read_from_runs(img, vol.base_offset, vol.cluster_size, attr.runs, 0L, valid)
+    read_from_runs(
+      img,
+      vol.base_offset,
+      vol.cluster_size,
+      attr.runs,
+      offset,
+      valid,
+    )
   }
   if valid == count {
     data
@@ -141,7 +180,8 @@ pub fn read_file(
   number : Int64,
 ) -> Bytes raise NtfsError {
   let attrs = load_attributes(img, vol, mft, number)
-  read_default(img, vol, attrs, number, 0x7FFFFFFFFFFFFFFFL).0
+  let file = open_default(img, vol, attrs, number)
+  file.read_at(0L, file.size)
 }
 
 ///|
@@ -153,37 +193,52 @@ pub fn read_file_prefix(
   number : Int64,
   limit : Int64,
 ) -> (Bytes, Int64) raise NtfsError {
+  let file = open_stream(img, vol, mft, number)
+  (file.read_at(0L, limit), file.size)
+}
+
+///|
+/// 打开默认文件内容，或按名字打开 ADS。目录没有可读的默认文件内容。
+pub fn open_stream(
+  img : @block.Image,
+  vol : Volume,
+  mft : Mft,
+  number : Int64,
+  name~ : String = "",
+) -> StreamReader raise NtfsError {
   let (header, attrs) = load_record(img, vol, mft, number)
+  if name != "" {
+    let label = "MFT record " + number.to_string() + " stream " + name
+    match find_named_attribute(attrs, ATTR_DATA, name) {
+      Some(attr) => return attribute_reader(img, vol, attr, label)
+      None => raise NotFound(name~)
+    }
+  }
   if header.is_directory() {
     raise WrongType(
       reason="MFT record " + number.to_string() + " is a directory",
     )
   }
-  read_default(img, vol, attrs, number, limit)
+  open_default(img, vol, attrs, number)
 }
 
 ///|
-fn read_default(
+fn open_default(
   img : @block.Image,
   vol : Volume,
   attrs : Array[Attribute],
   number : Int64,
-  limit : Int64,
-) -> (Bytes, Int64) raise NtfsError {
+) -> StreamReader raise NtfsError {
   let label = "MFT record " + number.to_string()
-  match find_named_attribute(attrs, ATTR_DATA, "") {
-    Some(attr) =>
-      (read_attribute_prefix(img, vol, attr, label, limit), attr.data_size)
-    None =>
-      match find_attribute(attrs, ATTR_REPARSE_POINT) {
-        Some(rp_attr) => {
-          let value = read_attribute_data(img, vol, rp_attr, label)
-          let rp = parse_reparse_point(value)
-          raise Reparse(kind=rp.kind, target=rp.print_name)
-        }
-        None => (b"", 0L)
-      }
+  if find_named_attribute(attrs, ATTR_DATA, "") is Some(attr) {
+    return attribute_reader(img, vol, attr, label)
   }
+  if find_attribute(attrs, ATTR_REPARSE_POINT) is Some(rp_attr) {
+    let value = read_attribute_data(img, vol, rp_attr, label)
+    let rp = parse_reparse_point(value)
+    raise Reparse(kind=rp.kind, target=rp.print_name)
+  }
+  { size: 0L, img, vol, attr: None, }
 }
 
 ///|

@@ -18,15 +18,24 @@ pub fn read_compressed(
   attr : Attribute,
   runs : Array[Run],
 ) -> Bytes raise NtfsError {
-  read_nonresident(img, vol, { ..attr, runs, }, attr.data_size, compressed=true)
+  check_run_order(runs)
+  read_nonresident(
+    img,
+    vol,
+    { ..attr, runs, },
+    0L,
+    attr.data_size,
+    compressed=true,
+  )
 }
 
 ///|
-/// 只解压覆盖有效数据区间的单元，最后一个单元按前缀长度截断。
-fn decompress_prefix(
+/// 直接定位首个压缩单元。首尾按逻辑字节范围裁剪，稀疏部分保持为零。
+fn decompress_range(
   img : @block.Image,
   vol : Volume,
   attr : Attribute,
+  offset : Int64,
   total : Int64,
 ) -> Bytes raise NtfsError {
   if attr.compression_unit < 0 || attr.compression_unit > 30 {
@@ -42,61 +51,48 @@ fn decompress_prefix(
   if unit_bytes > 0x7FFFFFFFL || unit_bytes <= 0L {
     raise Corrupt(reason="invalid compression unit size")
   }
-  let out : Array[Byte] = []
-  let mut unit = 0L
-  while unit * unit_bytes < total {
-    let start_vcn = unit * unit_clusters
-    let end_vcn = start_vcn + unit_clusters
+  let out = FixedArray::make(total.to_int(), Byte::default())
+  let mut copied = 0L
+  while copied < total {
+    let position = offset + copied
+    let start_vcn = position / unit_bytes * unit_clusters
+    let skip = position % unit_bytes
+    let count = Int64::min(total - copied, unit_bytes - skip)
     let collected = collect_unit(
       img,
       vol.base_offset,
       cluster,
       attr.runs,
       start_vcn,
-      end_vcn,
+      start_vcn + unit_clusters,
     )
-    let remain = total - unit * unit_bytes
-    let want = if remain > unit_bytes { unit_bytes } else { remain }
-    let want_len = want.to_int()
-    if collected.length() == 0 {
-      // 情形 1：整单元稀疏，全部是零
-      let mut i = 0
-      while i < want_len {
-        out.push(Byte::default())
-        i = i + 1
+    if !collected.is_empty() {
+      let packed = Bytes::from_array(collected)
+      let raw = if packed.length().to_int64() == unit_bytes {
+        packed
+      } else {
+        decompress_to(packed, unit_bytes.to_int()) catch {
+          err =>
+            raise Corrupt(
+              reason="cannot decompress the unit at VCN " +
+                start_vcn.to_string() +
+                ": " +
+                describe_error(err),
+            )
+        }
       }
-    } else if collected.length().to_int64() == unit_bytes {
-      // 情形 2：原样存储，没有 LZNT1 头
-      let mut i = 0
-      while i < want_len && i < collected.length() {
-        out.push(collected[i])
-        i = i + 1
-      }
-    } else {
-      // 情形 3：解压。上限给一个完整单元，最后一块可能不足一个单元，
-      // 因此按 want 截断
-      let raw = decompress(Bytes::from_array(collected), unit_bytes.to_int()) catch {
-        err =>
-          raise Corrupt(
-            reason="cannot decompress the unit at VCN " +
-              start_vcn.to_string() +
-              ": " +
-              describe_error(err),
-          )
-      }
-      let mut i = 0
-      while i < want_len && i < raw.length() {
-        out.push(raw[i])
-        i = i + 1
-      }
-      // 解压结果不足一个单元时补零：只有镜像被截断才会发生，
-      // 补零让调用方看到"内容不完整"，而不是读越界崩溃
-      while i < want_len {
-        out.push(Byte::default())
-        i = i + 1
+      // LZNT1 末尾可省略全零块。保留请求窗口与解压数据相交的部分。
+      let available = Int64::min(count, raw.length().to_int64() - skip)
+      if available > 0L {
+        out.blit_from_bytes(
+          copied.to_int(),
+          raw,
+          skip.to_int(),
+          available.to_int(),
+        )
       }
     }
-    unit = unit + 1L
+    copied = copied + count
   }
   Bytes::from_array(out)
 }
@@ -115,22 +111,20 @@ fn collect_unit(
   end_vcn : Int64,
 ) -> Array[Byte] raise NtfsError {
   let out : Array[Byte] = []
-  for run in runs {
-    let run_end = run.vcn + run.clusters
-    if run_end <= start_vcn || run.vcn >= end_vcn {
-      continue
+  for index in first_run(runs, start_vcn)..<runs.length() {
+    let run = runs[index]
+    if run.vcn >= end_vcn {
+      break
     }
+    let run_end = run.vcn + run.clusters
     if run.sparse {
       continue
     }
     let from = if run.vcn > start_vcn { run.vcn } else { start_vcn }
     let to = if run_end < end_vcn { run_end } else { end_vcn }
     let count = to - from
-    let lcn = run.lcn + (from - run.vcn)
-    let bytes = img.read(
-      base_offset + lcn * cluster_size,
-      (count * cluster_size).to_int(),
-    ) catch {
+    let at = physical_offset(base_offset, run, from, cluster_size, 0L)
+    let bytes = img.read(at, (count * cluster_size).to_int()) catch {
       err =>
         raise Io(reason="cannot read compressed unit: " + @block.reason_of(err))
     }

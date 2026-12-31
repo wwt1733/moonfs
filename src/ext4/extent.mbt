@@ -68,9 +68,6 @@ pub fn inode_usage(
   let mut end = 0L
   let mut hole = false
   for run in extent_runs(img, sb, inode) {
-    if run.logical < end {
-      raise Corrupt(reason="overlapping or unordered extents")
-    }
     if end < needed && run.logical > end {
       hole = true
     }
@@ -133,11 +130,18 @@ fn walk_extent_node(
       let uninit = raw_len > 0x8000L
       let length = if uninit { raw_len - 0x8000L } else { raw_len }
       if length > 0L {
+        if runs.length() > 0 {
+          let prev = runs[runs.length() - 1]
+          if logical < prev.logical + prev.length {
+            raise Corrupt(reason="overlapping or unordered extents")
+          }
+        }
         runs.push({ logical, length, physical, uninitialized: uninit, })
       }
     } else {
       let child_block = (rd_u16(node, at + 8) << 32) | rd_u32(node, at + 4)
-      let child = img.read(sb.block_offset(child_block), sb.block_size) catch {
+      let at = sb.read_offset(child_block, 0L, sb.block_size)
+      let child = img.read(at, sb.block_size) catch {
         err =>
           raise Io(
             reason="cannot read extent node block " +

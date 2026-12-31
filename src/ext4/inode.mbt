@@ -98,8 +98,11 @@ pub fn read_inode(
   let group_index = group_of_inode(sb, number)
   let desc = read_group_desc(img, sb, group_index)
   let slot = index_in_group(sb, number)
-  let offset = sb.block_offset(desc.inode_table) +
-    slot * sb.inode_size.to_int64()
+  let offset = sb.read_offset(
+    desc.inode_table,
+    slot * sb.inode_size.to_int64(),
+    sb.inode_size,
+  )
   let raw = img.read(offset, sb.inode_size) catch {
     err =>
       raise Io(
