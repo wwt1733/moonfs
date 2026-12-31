@@ -11,14 +11,14 @@ permissions:
 
 jobs:
   quickstart:
-    name: README and JS release (${{ matrix.os }})
+    name: Four release targets and README (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         # setup-moonbit 在 macOS 上需要 arm64。固定镜像，避免 latest 切换。
         os: [ubuntu-latest, macos-15, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 60 || 15 }}
+    timeout-minutes: 60
     env:
       PYTHON: ${{ matrix.os == 'windows-latest' && 'python' || 'python3' }}
     defaults:
@@ -35,17 +35,38 @@ jobs:
       - name: Check
         run: |
           moon update
-          moon check --deny-warn
+          moon check --target all --deny-warn
       - name: Build JS release
         run: moon build cmd/main examples/walk --target js --release --deny-warn
       - name: Test JS release and README examples
         run: |
           moon test --target js --release --deny-warn
           "$PYTHON" tools/readme_smoke.py
+          "$PYTHON" -B tools/streaming_regression.py --target js
+      - name: Build and test native, Wasm and Wasm-GC releases
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($IsWindows) {
+            $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+            $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            if (-not $vs) { throw 'MSVC toolchain not found' }
+            Import-Module (Join-Path $vs 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
+            Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64'
+            Get-Command cl.exe
+          }
+          foreach ($target in 'native', 'wasm', 'wasm-gc') {
+            Write-Output "Testing $target release"
+            moon build cmd/main examples/walk --target $target --release --frozen --deny-warn
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            moon test --target $target --release --frozen --deny-warn
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          & $env:PYTHON -B tools/streaming_regression.py --target native
 
   check-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
@@ -67,9 +88,6 @@ jobs:
           for target in native wasm wasm-gc js; do
             moon build cmd/main examples/walk --target "$target" --release --deny-warn
           done
-
-      - name: Test native release
-        run: moon test --target native --release --deny-warn
 
       - name: Test on native
         run: |
@@ -106,6 +124,15 @@ jobs:
           moon run examples/walk --target js -- testdata/win-ntfs.img > walk-windows.txt
           grep -Fq '/$Extend/$RmMetadata/$Repair  0 B' walk-windows.txt
           grep -Fq ':$Config  8 B' walk-windows.txt
+
+      - name: Compare release CLI with independent filesystem tools
+        run: |
+          set -euo pipefail
+          if ! command -v debugfs || ! command -v ntfscat || ! command -v ntfsls; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends e2fsprogs ntfs-3g
+          fi
+          python3 -B tools/compare_filesystems.py --target native
 
       - name: Browser demo on wasm-gc and forced JS fallback
         run: |
@@ -155,6 +182,10 @@ jobs:
             fi
             test ! -s missing.out
             grep -q "no such file" missing.err
+            moon run cmd/main --target "$target" -- export testdata/win-ntfs.img /big.txt "range-$target.bin" --offset 65529 --length 65553
+            moon run cmd/main --target "$target" -- cat testdata/synth-ntfs.img /hello.txt:meta --offset 4 --length 4 > "ads-$target.txt"
+            test "$(cat "ads-$target.txt")" = meta
+            cmp range-js.bin "range-$target.bin"
           done
 
           # 保真路径：--out 与 export 必须给出同一份字节
