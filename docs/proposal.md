@@ -2,7 +2,7 @@
 
 - **参赛者**：王文挺｜联系方式见报名问卷（公开仓库不放手机号）
 - **项目仓库**　[GitHub](https://github.com/wwt1733/moonfs) · [GitLink 镜像](https://gitlink.org.cn/wwt1733/moonfs)
-- **交付版本**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) · [12 月 30 日仓库修订](https://github.com/wwt1733/moonfs/tree/main) · [双卷在线演示](https://wwt1733.github.io/moonfs/demo/#mixed) · [持续集成](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml)
+- **交付版本**　[Mooncakes 0.4.1](https://mooncakes.io/docs/wwt1733/moonfs) · [12 月 31 日仓库修订](https://github.com/wwt1733/moonfs/tree/main) · [双卷在线演示](https://wwt1733.github.io/moonfs/demo/#mixed) · [持续集成](https://github.com/wwt1733/moonfs/actions/workflows/ci.yml)
 - **申报方向**　存储基础设施 / 文件系统解析，原创实现，Apache-2.0
 - **项目类别**　已有项目。11 月以 MoonFS 通过初审，本次按 12 月赛的实质新增工作申报。
 
@@ -29,17 +29,18 @@
 | 12 月 19 日，0.4.1 | 统一跨入口卷号和错误处理，修复 NTFS 有效数据长度、ext4 文件标志和混合镜像生成脚本的 GPT 备份表位置，完善浏览器回退与限长预览，新增 14 项 MoonBit 回归测试。 |
 | 12 月 30 日，仓库修订 | 增加导出覆盖保护，修复 Windows 空数据流解析、超大偏移和遍历报错的退出码。新增 7 项 MoonBit 测试，CI 检查 moonc 不低于 1.0.0-rc3。 |
 | 12 月 30 日，交互与回归 | 网页内置混合 GPT 镜像，增加文件属性与同路径切卷对照。Wasm-GC 复用解码结果。五个 CLI 查询支持 JSON，逐条报告目录项错误。新增 8 项 MoonBit 测试，累计 116 项。 |
+| 12 月 31 日，按需读取与分块导出 | 支持读取器镜像和文件逻辑区间。Node.js 与原生 CLI 分块导出，复用已打开的文件映射。按职责拆分 VFS，增加三系统四目标发布版验证、内存与独立工具比对。新增 11 项 MoonBit 测试，累计 127 项。 |
 
-已发布的库可用 `moon add wwt1733/moonfs@0.4.1` 安装，对应 [12 月 19 日的提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)。12 月 30 日的修订尚未发布到 Mooncakes。仓库版新增 `Volume::list_with_status` 和 `ListedEntry`，原有 `list` 与 `Entry` 签名保留。以下核验步骤以 GitHub 仓库源码为准。已有的 MFT、LZNT1、extent 树和 htree 目录读取能力归入前期成果。
+已发布的库可用 `moon add wwt1733/moonfs@0.4.1` 安装，对应 [12 月 19 日的提交](https://github.com/wwt1733/moonfs/commit/ca7f62c70729df4d0ee0fa5fbc4bea3e8f5a80ad)。12 月 30 日和 31 日的修订尚未发布到 Mooncakes。仓库增加目录项诊断、按偏移读取和分块导出等能力。保留原有的 `Image::from_bytes`、`list` 和 `Entry`，直接用字面量构造镜像的代码须改用构造函数。以下核验步骤以 GitHub 仓库源码为准。已有的 MFT、LZNT1、extent 树和 htree 目录读取能力归入前期成果。
 
 ## 三、设计与交付
 
 | 模块 | 职责 |
 | --- | --- |
-| [字节与校验](../src/block/block.mbt) | `block` 在内存字节上提供按偏移量和扇区读取的视图，`binio` 处理定长字段，`checksum` 提供 CRC。 |
+| [字节与校验](../src/block/block.mbt) | `Image::from_bytes` 接收内存字节，`Image::from_reader` 接收镜像长度和同步读取回调。按 64 位字节偏移请求，镜像越界、回调短读或超长均报错。`binio` 处理定长字段，`checksum` 提供 CRC。 |
 | [分区](../src/partition/gpt.mbt) | 读取 MBR 与 GPT 主表，检查 GPT 主头和分区项数组的 CRC，提供原始槽号和起始 LBA。 |
 | [NTFS](../src/ntfs/stream.mbt) 与 [ext4](../src/ext4/stream.mbt) | 由各格式的解析器读取记录、目录和数据。解析核心用 MoonBit 编写，无需调用外部文件系统库。 |
-| [统一卷接口](../src/vfs/scan.mbt) | `scan` 先试偏移 0 的裸卷，再查分区。结果分别保存可读卷、分区和诊断。`Volume` 提供 `list`、`list_with_status`、`stat`、`read`、`read_prefix`、`streams` 和 `read_stream`。 |
+| [统一卷接口](../src/vfs/scan.mbt) | `scan` 先探测裸卷，再检查分区，分别保存可读卷、分区和诊断。[目录项](../src/vfs/entry.mbt)、[路径](../src/vfs/path.mbt)、[文件读取](../src/vfs/file.mbt)、[NTFS](../src/vfs/ntfs.mbt) 和 [ext4](../src/vfs/ext4.mbt) 适配分开维护。`Volume` 提供目录、属性、完整内容、前缀、区间和命名流接口。 |
 
 新增格式需实现其结构解析、探测、几何信息和各项卷操作的适配。现有三个入口可复用 VFS 的逻辑，各自负责参数、展示和宿主输入输出。
 
@@ -54,7 +55,9 @@
 
 **核对镜像构建结果。** 例如可以在 CI 中校验文件权限和数据分配。ext4 样本的 `/hello.txt` 显示 `0644 (-rw-r--r--)`，`/sub` 显示 `0755 (drwxr-xr-x)`。`/sparse.bin` 有 100000 B 的逻辑长度，数据占用为 0 B，标为稀疏。`/unwritten.bin` 有 40000 B，已分配 40960 B，读出全零，不标为稀疏。遇到坏的 extent 树，`stat` 报错。
 
-**按原始字节导出。** NTFS 非常驻数据只在有效数据长度内读取，超过该位置、仍在逻辑文件长度内的部分补零。`cat` 只向终端输出无 NUL 的合法 UTF-8，不追加换行。`cat --out` 和 `export` 可保存二进制与命名流。缺参数、把目录当文件导出或写入失败均以非零状态退出。仓库版导出前会检查目标是否已存在，拒绝覆盖已有文件。复现导出时请使用新的目标路径。
+**按需读取大镜像。** `Volume::read_at` 读取单次区间。`open_file` 或 `open_spec` 打开文件后可复用布局，`File::read_at` 按文件偏移读取，`File::copy_to` 默认每次交付至多 64 KiB。ext4 只读相交的已初始化段，稀疏区返回零。NTFS 直接定位所需的簇或压缩单元，有效数据长度之后的逻辑字节补零。
+
+**按原始字节导出。** `cat`、`export` 接受 `--offset` 和 `--length`，按字节计，超过文件末尾时截短。`cat` 先验证整个所选区间，只向终端输出无 NUL 的合法 UTF-8，不追加换行。`cat --out` 和 `export` 可保存二进制与命名流。Node.js 和原生 CLI 独占创建新目标，按块写入，读写失败时停止并尝试清理残缺文件。缺参数、把目录当文件导出、目标已存在或写入失败均以非零状态退出。复现导出时请使用新的目标路径。
 
 **区分目录、路径和格式错误。** 目录不存在或无法解析会返回错误。单项元数据损坏时，目录仍保留可读的兄弟项。`list_with_status` 返回逐项诊断，CLI 文本列表用 `?` 标注，JSON 将无法核实的大小写成 `null` 并填入 `issue`，网页显示“未知”。原有 `list` 仍可能返回目录索引值或 0 占位。ext4 的 `streams` 对已存在的路径返回空列表，路径不存在时报错。NTFS 重解析点可显示类型和目标，ext4 符号链接读出目标字节，均不跟随。
 
@@ -72,13 +75,16 @@ moon build cmd/main examples/walk --target js --release --deny-warn
 moon run cmd/main --target js -- info testdata/mixed-gpt.img
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin
 moon run cmd/main --target js -- stat testdata/mixed-gpt.img /big.bin --volume 1 --json
+moon run cmd/main --target js -- cat testdata/ext4.img /hello.txt --offset 7 --length 6
 moon run examples/walk --target js -- testdata/synth-ntfs.img
 moon test --target js --deny-warn
 ```
 
-核对两次 `stat` 的结果。默认卷应显示 `record 7` 和 1000 B。第二条命令的 JSON 中，`volume` 为 1，`entry.reference` 为 `inode 13`，`entry.size` 为 300000，`entry.allocated` 为 258048，`entry.mode` 为 `0644`，`entry.flags` 含 `sparse`。
+核对两次 `stat` 的结果。默认卷应显示 `record 7` 和 1000 B。第二条命令的 JSON 中，`volume` 为 1，`entry.reference` 为 `inode 13`，`entry.size` 为 300000，`entry.allocated` 为 258048，`entry.mode` 为 `0644`，`entry.flags` 含 `sparse`。区间读取命令应只输出 `moonfs` 六个字节，不追加换行。
 
-- **构建与测试。** 12 月 19 日发布的 0.4.1 有 101 项 MoonBit 测试。当前仓库有 116 项，包括 [VFS 基础测试](../tests/e2e/vfs_test.mbt)、[卷与错误回归](../tests/e2e/volume_regression_test.mbt) 和[固定种子的性质测试](../tests/e2e/properties_test.mbt)。随机样本检查扇区与字节切片、前缀与完整读取、裸卷与分区卷的一致性。[GPT 回归](../src/partition/gpt_test.mbt)还检查单比特改动、截断与填充区。Linux 工作流逐一构建和测试 `native`、`wasm`、`wasm-gc`、`js`，检查非零测试数和零失败。Linux、macOS、Windows 还对 JS 发布版执行 [README 示例检查](../tools/readme_smoke.py)。脚本与浏览器检查另计。
+- **构建与测试。** 12 月 19 日发布的 0.4.1 有 101 项 MoonBit 测试。当前仓库有 127 项，涵盖 [VFS](../tests/e2e/vfs_test.mbt)、[卷与错误](../tests/e2e/volume_regression_test.mbt)、[固定种子的性质测试](../tests/e2e/properties_test.mbt)、[区间、分块和中途失败](../tests/e2e/range_test.mbt) 及 [GPT 完整性](../src/partition/gpt_test.mbt)。[CI](../.github/workflows/ci.yml) 在 Linux、macOS、Windows 检查编译器和源码，构建并测试 `native`、`wasm`、`wasm-gc`、`js` 四个发布目标，复现 [README 示例](../tools/readme_smoke.py)。Linux 还检查四目标调试版、格式和集成行为。脚本与浏览器检查另计。
+- **内存和大偏移。** JS 发布版构建后运行 `python tools/streaming_regression.py --target js`。在 Windows、Node.js 24.15.0 上对同一个 ext4 卷扩充容器尾部，查询 `/hello.txt`。16、64、128 MiB 容器的进程峰值 RSS 中位数分别为 39.28、41.96、39.14 MiB，各预热一次、轮换测量五次。此数据只代表该样本及环境。Linux 额外验证起始位置在 4 GiB 以外的分区，并限制导出进程的文件大小，检查短写及失败清理。
+- **独立工具。** [比对脚本](../tools/compare_filesystems.py) 用 `debugfs` 核对 3 个 ext4 目录及 5 个文件，用 `ntfsls`、`ntfscat` 核对 Windows 卷的普通根目录项及 4 个文件。文件按字节比较，同时输出 SHA-256。参考工具仅用于测试，无需挂载。
 - **样本与命令行。** ext4 样本由 e2fsprogs 创建，覆盖 400 个子项的 htree 目录。NTFS 使用合成样本和 [Windows 生成的镜像](verification-windows.md)。[命令行回归](../tools/cli_regression.py) 核验五个查询的 JSON、损坏条目、两卷导出的文件内容、带空槽的 MBR、GPT 主备表位置及 CRC、有效长度、覆盖保护、错误退出码和文本字节。[CI](../.github/workflows/ci.yml) 还在四个目标上检查 JSON 与 stderr，比对跨后端输出及真实 `$AttrDef` 的固定摘要。在 Windows 样本中，`/$Extend/$RmMetadata/$Repair` 的默认流是 0 B，命名流 `$Config` 是 8 B。两者均可读取。
 - **浏览器。** [Chrome 回归](../tools/browser_smoke.py) 对仓库演示文件和重新构建的演示文件分别验证默认 wasm-gc 和强制 JS 回退，检查[自检页](https://wwt1733.github.io/moonfs/demo/selftest.html)、内置样本冷启动、文件选择、属性、链接、混合卷切换、卷号和预览边界，以及关闭后重开。Wasm-GC 通过连续 36 次查询核对整镜像转换次数。可用 `python tools/browser_smoke.py --benchmark` 对比首次打开、复用引用和反复解码时读取同一前缀的耗时。功能断言失败会中止 CI，跨平台构建产生的字节差异仅提示。更多命令见 [README](../README.md)。
 
@@ -86,6 +92,8 @@ moon test --target js --deny-warn
 
 ## 六、支持边界与原创性
 
+[宿主读写](../internal/hostio) 位于解析核心之外。Node.js 和原生 CLI、遍历示例按需读取普通镜像文件，内存仍需容纳目录、布局和压缩单元。纯文本 `cat` 会装入所选区间。四目标均提供库级的区间与分块接口。受 rc3 标准 `moonrun` 文件接口限制，Wasm 与 Wasm-GC 命令行仍整镜像读入、整段写出，在写入前检查目标存在性。网页也需整张输入镜像。
+
 本期可识别 NTFS 与 ext4，未接入 FAT。GPT 解析使用主表，不提供备份表恢复。只读解析不写回镜像，不恢复删除文件，不重放日志，也不解密 NTFS EFS 或 ext4 加密内容。ext4 遇到 `RECOVER` 会提示日志待恢复，读到的状态可能与重放后不同。`META_BG`、`INLINE_DATA`、`DIRDATA`、`CASEFOLD` 等不支持的布局或语义会给出诊断。htree 目录按目录记录线性扫描，未实现哈希查找。
 
-本项目依据 Microsoft 文件系统与压缩格式公开规范、Linux 内核 ext4 文档等编写。模块设计参考 Rust 的 [ntfs](https://github.com/ColinFinck/ntfs/blob/master/Cargo.toml) 和 [ext4-view](https://github.com/nicholasbishop/ext4-view-rs/blob/main/Cargo.toml) 的分层思路。解析核心为原创 MoonBit 实现，CLI 的宿主输出和浏览器的 JS 桥接位于核心之外。项目按 [Apache-2.0](../LICENSE) 许可发布，依赖与参考资料见 [README](../README.md#参考与许可)。
+本项目依据 Microsoft 文件系统与压缩格式公开规范、Linux 内核 ext4 文档等编写。模块设计参考 Rust 的 [ntfs](https://github.com/ColinFinck/ntfs/blob/master/Cargo.toml) 和 [ext4-view](https://github.com/nicholasbishop/ext4-view-rs/blob/main/Cargo.toml) 的分层思路。解析核心为原创 MoonBit 实现，原生 CLI 通过小型 C 适配器读写宿主文件，Node.js 使用内置文件接口，浏览器通过 JS 桥接。项目按 [Apache-2.0](../LICENSE) 许可发布，依赖与参考资料见 [README](../README.md#参考与许可)。
